@@ -125,14 +125,33 @@ diagram for blog §2 + deck.
 
 Pick one optimization on the core pipeline and show a concrete before/after on a measurable metric.
 
-**Leading candidate:** shot-map / gold query on **clustered vs unclustered** gold table —
-report **bytes scanned + query latency** (BigQuery job stats + `--dry_run` give both for free).
-Alternate: external Parquet vs native BQ table.
+**Leading candidate:** the shot-map query on **clustered vs unclustered** `events_with_location` —
+report **bytes scanned + query latency** (BigQuery gives bytes free via `--dry_run`, latency via job
+stats). The gold model's `cluster_by=['game_id','period']` is already documented in-code as the
+benchmark's subject. **Alternate framing:** external Parquet source vs native BQ table (also
+available cheaply now that `dbt-external-tables` manages both).
 
-- ☐ Choose the optimization + metric (bytes scanned / latency / cost)
-- ☐ Build the "before" variant and measure
-- ☐ Build the "after" variant and measure
+**GRILL THESE BEFORE MEASURING — they decide whether the number survives Q&A:**
+
+1. **What exactly is the "before"?** An unclustered/unpartitioned copy of gold, or the external-Parquet
+   read path? These measure different things (block pruning vs storage format) — pick one and be able
+   to say why it's the honest counterfactual.
+2. **Cold vs warm.** BigQuery's **result cache will hand you a fake 10× speedup**. Disable it
+   (`--nouse_cache` / `use_query_cache: false`) or the latency number is meaningless. Bytes-scanned is
+   immune to this, which is an argument for leading with bytes.
+3. **Trial count.** A single run is not a measurement — BigQuery latency has real variance from slot
+   contention. Run N trials, report median (and ideally spread), not a lucky best-case.
+4. **Scale caveat to state honestly:** at 936 rows / ~140 KiB, clustering may show little or no
+   bytes-scanned win — BigQuery has a minimum scan granularity, and small tables can live in one
+   block. Be ready to either (a) demonstrate on a synthetically scaled-up copy and say so plainly, or
+   (b) report the honest null result and explain when clustering *would* pay off. A truthful null with
+   good methodology scores better than a fabricated win.
+
+- ☐ Choose the optimization + metric (bytes scanned / latency / cost) and define the counterfactual
+- ☐ Build the "before" variant and measure (cache off, N trials)
+- ☐ Build the "after" variant and measure (same conditions)
 - ☐ Produce a clean chart/table of the delta (for blog + deck)
+- ☐ Write up methodology — the blog rubric grades *methodology clarity*, not just the number
 
 ### Gap 3 — Deep Dive: Text-to-SQL agent (Option 2)
 
