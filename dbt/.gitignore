@@ -1,0 +1,11 @@
+target/
+dbt_packages/
+logs/
+
+# Never commit connection config or credentials.
+# profiles.yml lives in ~/.dbt/ (see README.md); it uses OAuth/ADC and holds no secret,
+# but it is ignored here so it can never be added by accident.
+profiles.yml
+*.json
+*keyfile*
+*credentials*

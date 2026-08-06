@@ -1,0 +1,46 @@
+version: 2
+
+models:
+
+  - name: events_with_location
+    description: >
+      The headline serving mart -- the single table the Streamlit dashboard reads. One row per PBP
+      event (the spine is preserved: every event survives the join). Field-goal attempts carry the
+      shot's court (x, y) recovered from the SportVU ball trajectory, plus shot_distance and 3PT
+      classification; all other events carry NULL location.
+
+      Locations come from ball-flight release detection, NOT a clock join: the PBP and tracking
+      clocks are not synced to the second, so nearest-clock matching lands ~9 ft off.
+
+      Clustered on (game_id, period) -- single-game/period dashboard reads prune to a few blocks.
+      This clustering is the subject of the performance benchmark (docs/LAKEHOUSE_PLAN.md, Gap 2).
+
+      Expected for the current manifest: 936 rows, 173 with a shot location, 2 games. Game
+      0021500622 contributes 0 located shots (its tracking is corrupt -- documented data-quality
+      rejection), so its events are present with NULL location.
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+            arguments:
+              combination_of_columns: [game_id, event_id]
+    columns:
+      - name: game_id
+        tests: [not_null]
+      - name: event_id
+        tests: [not_null]
+      - name: has_shot_location
+        description: TRUE when the shot was successfully located from the ball trajectory.
+        tests: [not_null]
+      - name: shot_distance
+        description: >
+          Feet from the nearest hoop to the shooter's release position (hoops at (5.25,25) and
+          (88.75,25) on the 94x50 ft court). Nearest-hoop is correct except >47 ft heaves.
+      - name: is_three
+        description: >
+          Corner threes use the straight 22 ft line (|y-25| >= 22), elsewhere the 23.75 ft arc.
+          NULL when there is no shot location.
+      - name: event_player_id
+        tests:
+          - relationships:
+                arguments:
+                  to: ref('dim_player')
+                  field: player_id

@@ -20,12 +20,12 @@ second). We expose it as a dashboard: *select a player → see their shot map*.
 ## Architecture
 
 ```
- Sources                Ingest (Python, Cloud Run-ready)   Warehouse (BigQuery)        Serve
- ───────                ────────────────────────────────   ────────────────────        ─────
+ Sources                Ingest (Python, Cloud Run-ready)   Warehouse (BigQuery + dbt)  Serve
+ ───────                ────────────────────────────────   ────────────────────────    ─────
  SportVU tracking  ─┐   parse 25Hz JSON → Parquet           silver: PBP event model     Streamlit
  (.7z JSON, GitHub) │   locate shots from ball trajectory   + tracking (external)       shot-map
-                    ├─►                                  ──► load → BQ ─► SQL join ──►   app
- Play-by-play       │   fetch via                                       + geometry       (consumer)
+                    ├─►                                  ──► GCS ─► dbt models ────►     app
+ Play-by-play       │   fetch via                                  + geometry           (consumer)
  (nba_on_court lib) ─┘   nba_on_court                                                    events_with_
                                                                                          location
 ```
@@ -41,8 +41,8 @@ second). We expose it as a dashboard: *select a player → see their shot map*.
 The headline transformation **locates each shot from the SportVU ball trajectory**: find the frame
 where the ball passes through the rim, then back up to the release — sidestepping the fact that the
 PBP and tracking clocks aren't synced to the second (a naive clock-match lands ~9 ft off, up to
-40 ft on transition). Done in Python (`ingestion/parse_shot_locations.py`); the gold SQL
-(`transform/gold_events_with_location.sql`) then joins it to the PBP event spine and adds shot
+40 ft on transition). Done in Python (`ingestion/parse_shot_locations.py`); the gold dbt model
+(`dbt/models/gold/events_with_location.sql`) then joins it to the PBP event spine and adds shot
 distance + 3PT classification.
 
 ## Tech stack
@@ -51,7 +51,8 @@ distance + 3PT classification.
 |---|---|---|
 | Storage | **GCS** | bronze/silver/gold object storage |
 | Ingestion | **Python** (containerized, Cloud Run-ready) | parse heavy JSON → Parquet + locate shots (per-game, idempotent) |
-| Warehouse | **BigQuery** | single OLAP warehouse; SQL transforms |
+| Warehouse | **BigQuery** | single OLAP warehouse |
+| Transform | **dbt-core** | silver → gold models, tests, lineage (`dbt/`) |
 | Serve | **Streamlit** | interactive event-map dashboard (consumer) |
 
 ## Data sources
@@ -80,8 +81,12 @@ uv run python -m ingestion.parse_tracking        # 25Hz JSON    → silver Parqu
 uv run python -m ingestion.parse_dims            # dims (player/team/game/season) from tracking headers
 uv run python -m ingestion.parse_shot_locations  # locate shots from ball trajectory → silver Parquet
 
-# 4. Build silver + gold in BigQuery (run the SQL in transform/, in order)
-#    silver_tracking.sql · silver_pbp.sql · silver_dims.sql · silver_shot_location.sql · gold_events_with_location.sql
+# 4. Build silver + gold in BigQuery with dbt (see dbt/README.md)
+cd dbt
+uv run dbt deps                                   # first time only
+uv run dbt run-operation stage_external_sources   # external tables over the GCS Parquet
+uv run dbt build                                  # all models + 29 tests
+cd ..
 
 # 5. Launch the dashboard (consumer)
 uv run streamlit run app/streamlit_app.py
@@ -92,7 +97,7 @@ uv run streamlit run app/streamlit_app.py
 ```
 nba_data_platform/
 ├── ingestion/   # PLATFORM: acquire raw data + parse tracking JSON → Parquet
-├── transform/   # PLATFORM: BigQuery SQL (silver + gold business logic)
+├── dbt/         # PLATFORM: dbt project — silver + gold transformations, tests, lineage
 ├── schema/      # PLATFORM: schema design (ER diagram, DDL)
 ├── app/         # CONSUMER: Streamlit dashboard (thin view + queries + court geometry)
 ├── notebooks/   # exploratory analysis only (not part of the pipeline)

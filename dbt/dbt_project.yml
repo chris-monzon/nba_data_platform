@@ -1,0 +1,28 @@
+name: 'nba_lakehouse'
+version: '1.0.0'
+config-version: 2
+
+profile: 'nba_lakehouse'
+
+model-paths: ["models"]
+macro-paths: ["macros"]
+test-paths: ["tests"]
+
+clean-targets:
+  - "target"
+  - "dbt_packages"
+
+# Medallion layout. `+schema` is used VERBATIM (see macros/generate_schema_name.sql),
+# so models land in the pre-existing nba_silver / nba_gold datasets rather than dbt's
+# default <target_schema>_<custom_schema> naming.
+models:
+  nba_lakehouse:
+    staging:
+      +schema: nba_silver
+      +materialized: ephemeral     # shared prep; inlines as a CTE, no physical table
+    silver:
+      +schema: nba_silver
+      +materialized: table         # full refresh; static historical data (see docs/LAKEHOUSE_PLAN.md)
+    gold:
+      +schema: nba_gold
+      +materialized: table

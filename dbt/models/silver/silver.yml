@@ -1,0 +1,119 @@
+version: 2
+
+models:
+
+  - name: event
+    description: >
+      Conformed semantic event spine -- one row per PBP event. The fact table the gold mart is
+      built on. Native/materialized because the conform is real compute ("materialize where the
+      compute is"); range-partitioned on season_start_year, clustered on game_id.
+      Expected for the current 2-game manifest: 936 rows (491 + 445). That count is documented
+      rather than tested, so adding a game does not break the build.
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+            arguments:
+              combination_of_columns: [game_id, event_id]
+    columns:
+      - name: game_id
+        description: 10-char canonical NBA game id (zero-padded from the int payload).
+        tests: [not_null]
+      - name: event_id
+        description: PBP EVENTNUM. Unique within a game -- (game_id, event_id) is the PK.
+        tests: [not_null]
+      - name: season_start_year
+        description: Derived from the game_id encoding; the integer-range partition key.
+        tests: [not_null]
+      - name: event_type
+        description: Decoded EVENTMSGTYPE. All 14 observed codes map; 'OTHER' is the catch-all.
+        tests:
+          - accepted_values:
+                arguments:
+                  values: ['MADE_SHOT', 'MISSED_SHOT', 'FREE_THROW', 'REBOUND', 'TURNOVER',
+                           'FOUL', 'VIOLATION', 'SUBSTITUTION', 'TIMEOUT', 'JUMP_BALL',
+                           'EJECTION', 'PERIOD_BEGIN', 'PERIOD_END', 'INSTANT_REPLAY', 'OTHER']
+      - name: event_player_id
+        description: >
+          Primary actor, real players ONLY (PERSON1TYPE 4/5). NULL for team-level events, where
+          the PBP payload puts a team id in the player slot -- that is recovered to event_team_id.
+        tests:
+          - relationships:
+                arguments:
+                  to: ref('dim_player')
+                  field: player_id
+      - name: shot_made_flag
+        description: TRUE/FALSE for field goals (types 1/2); NULL for free throws and non-shots by design.
+
+  - name: event_participant
+    description: >
+      EVENT <-> PLAYER bridge: the PLAYER1/2/3 repeating group normalized to one row per direct
+      participant. Filtered to real players (PERSON1-3TYPE in 4,5), which keeps the FK to
+      dim_player clean.
+    tests:
+      - dbt_utils.unique_combination_of_columns:
+            arguments:
+              combination_of_columns: [game_id, event_id, player_id]
+    columns:
+      - name: player_id
+        description: Real player only; the bridge excludes team ids, officials, and empty slots.
+        tests:
+          - not_null
+          - relationships:
+                arguments:
+                  to: ref('dim_player')
+                  field: player_id
+      - name: role
+        description: Event-type-dependent participant semantics. Decode deferred (additive, non-breaking).
+
+  - name: dim_player
+    description: >
+      Bio-only player dimension, deduped on player_id. A player's team is time-varying, so it is
+      NOT an attribute here -- roster history lives in player_team_season. See schema/CHANGES.md (#5).
+      Expected: 27 rows for the current manifest (deduped from 52 per-game slices).
+    columns:
+      - name: player_id
+        tests: [unique, not_null]
+
+  - name: dim_team
+    description: Team dimension, deduped on team_id. Conference is not in our sources -> NULL.
+    columns:
+      - name: team_id
+        tests: [unique, not_null]
+
+  - name: dim_game
+    description: One row per game. Arena is not in our sources -> NULL.
+    columns:
+      - name: game_id
+        tests: [unique, not_null]
+      - name: home_team_id
+        tests:
+          - relationships:
+                arguments:
+                  to: ref('dim_team')
+                  field: team_id
+
+  - name: dim_season
+    description: Static season dimension (no source feed); the official 2015-16 calendar, approx.
+    columns:
+      - name: season_id
+        tests: [unique, not_null]
+
+  - name: player_team_season
+    description: >
+      Type-2 SCD bridge for roster membership. Single-season PoC, so every stint is open
+      (valid_to NULL, is_current TRUE). Surrogate key is a deterministic hash of the natural
+      stint key, so it is stable across rebuilds.
+    columns:
+      - name: player_team_season_id
+        tests: [unique, not_null]
+      - name: player_id
+        tests:
+          - relationships:
+                arguments:
+                  to: ref('dim_player')
+                  field: player_id
+      - name: team_id
+        tests:
+          - relationships:
+                arguments:
+                  to: ref('dim_team')
+                  field: team_id
