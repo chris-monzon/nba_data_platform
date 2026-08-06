@@ -222,9 +222,18 @@ separate, optional post-benchmark decision — and an arrangement change, not a 
 #### Build checklist
 
 - ☑ Choose the optimization + metric and define the counterfactual (locked above)
-- ☐ Extend `games.csv` to ~50 games (weighted league-spread sample); resilient runner (failures logged,
-  not fatal) — see tracking-QC note below
-- ☐ Download + parse tracking for the sample (local, ~1–2 hrs background)
+- ☐ **Write a manifest generator** — `games.csv` is hand-maintained today (the 2 existing rows were
+  typed in); there is no builder script. Tracking filenames carry date + teams but **no game_id**
+  (`01.01.2016.CHA.at.TOR.7z`), so game_id must come from joining the PBP season data on date + teams.
+  636 archives are listed in the upstream repo's `/data`. **Gotcha:** team abbreviations differ between
+  sources (`PHX`/`PHO`, `BKN`/`BRK`, `CHA`/`CHO`) — needs an alias map or games silently drop. Verify
+  the join matches the expected count before trusting it.
+- ☐ Select ~50 games (weighted league-spread: a few teams at ~8 games each, rest scattered) — the
+  sampling rule is fixed in advance and NOT revised after seeing results
+- ☐ Resilient runner — per-game failures logged and skipped, not fatal (see tracking-QC note below)
+- ☐ Download + parse tracking for the sample (local, ~1–2 hrs background).
+  **Footprint: ~87 MiB/game bronze raw JSON, ~15 MiB/game silver parquet** ⇒ ~50 games ≈ 4.3 GB bronze,
+  ~750 MB silver parquet, ~2.2 GB as a native BQ table.
 - ☐ Build the 7 variants in a scratch dataset (identical columns, arrangement-only differences)
 - ☐ Measure: 3 queries × 7 variants, bytes via dry-run + latency median-of-10, cache off
 - ☐ Compare results against the pre-registered prediction table — including where it was wrong
