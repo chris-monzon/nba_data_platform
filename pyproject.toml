@@ -18,6 +18,7 @@ dependencies = [
     # Serve (consumer)
     "streamlit",
     "matplotlib",     # court rendering
+    "dbt-bigquery>=1.12.0",
 ]
 
 # This is an application, not a distributable library — tell uv not to build it as a package.

@@ -1,0 +1,98 @@
+version: 2
+
+sources:
+  - name: nba_silver
+    description: >
+      The lake-to-warehouse boundary. Every table here is an EXTERNAL table over Parquet in
+      GCS written by the Python ingestion layer (`ingestion/`). dbt does not transform these --
+      it stages them (`dbt run-operation stage_external_sources`) and builds downstream.
+      Zero-copy: BigQuery reads the Parquet in place, nothing is duplicated into BQ storage.
+    database: nba-data-architecture
+    schema: nba_silver
+    loader: gcs_parquet
+
+    tables:
+
+      # ---------------------------------------------------------------- bronze passthrough
+      - name: pbp_raw
+        description: >
+          RAW play-by-play, zero-transform, over BRONZE Parquet (from ingestion/fetch_pbp.py --
+          which only filtered-to-game + CSV->Parquet). All conform work happens downstream in
+          stg_pbp / event / event_participant.
+        external:
+          # '*.parquet' (not bare '*') so stray non-Parquet files (e.g. macOS .DS_Store) are
+          # excluded; BigQuery's wildcard matches across '/', so this still recurses the
+          # season=/game_id= directories.
+          location: 'gs://nba-data-architecture-lake/bronze/pbp/*.parquet'
+          options:
+            format: parquet
+
+      # ---------------------------------------------------------------- tracking (25 Hz)
+      # No hive partition columns declared, on purpose: parse_tracking.py baked game_id
+      # (+ season on moment) INTO the Parquet payload, which collides with the season=/game_id=
+      # path keys (BigQuery rejects that). BQ reads them from the payload instead.
+      - name: moment
+        description: >
+          One row per 25 Hz tracking instant (ball x/y/z + clocks). Header of the header/detail
+          pair with player_location, joined by (game_id, moment_id). Pre-conformed by
+          ingestion/parse_tracking.py -- game_clock is already float seconds.
+          NOT currently consumed by any model; staged for the app / future per-event work.
+        external:
+          location: 'gs://nba-data-architecture-lake/silver/tracking_moment/*'
+          options:
+            format: parquet
+
+      - name: player_location
+        description: >
+          One row per player per tracking instant (~10x moment). Detail side of the pair; has no
+          season column -- it inherits season from moment on join.
+          NOT currently consumed by any model; staged for the app / future per-event work.
+        external:
+          location: 'gs://nba-data-architecture-lake/silver/player_location/*'
+          options:
+            format: parquet
+
+      - name: shot_location
+        description: >
+          One row per PBP field-goal attempt with the shooter's and ball's court (x,y) at the
+          detected release instant (from ingestion/parse_shot_locations.py -- ball-at-rim frame,
+          backed up to release). shooter_x/y are NULL when the shot could not be located.
+          The distance/zone GEOMETRY is computed downstream in gold (schema decision T8).
+        external:
+          location: 'gs://nba-data-architecture-lake/silver/shot_location/*'
+          options:
+            format: parquet
+
+      # ---------------------------------------------------------------- dimension staging
+      # parse_dims.py writes each game's SLICE of every dimension as its own per-game Parquet,
+      # so players/teams recur across games. The cross-game dedup is compute -> it happens in
+      # the native dim_* models, not here.
+      - name: dim_player_raw
+        description: Per-game player slices (duplicated across games); deduped by the dim_player model.
+        external:
+          location: 'gs://nba-data-architecture-lake/silver/dim_player/*.parquet'
+          options:
+            format: parquet
+
+      - name: dim_team_raw
+        description: Per-game team slices (duplicated across games); deduped by the dim_team model.
+        external:
+          location: 'gs://nba-data-architecture-lake/silver/dim_team/*.parquet'
+          options:
+            format: parquet
+
+      - name: dim_game_raw
+        description: Per-game game rows; deduped by the dim_game model.
+        external:
+          location: 'gs://nba-data-architecture-lake/silver/dim_game/*.parquet'
+          options:
+            format: parquet
+
+      - name: roster_raw
+        description: >
+          Per-game (season, team, player) roster rows; the source for the player_team_season
+          Type-2 SCD bridge.
+        external:
+          location: 'gs://nba-data-architecture-lake/silver/roster/*.parquet'
+          options:
+            format: parquet

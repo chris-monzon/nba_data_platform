@@ -1,0 +1,11 @@
+packages:
+  # Manages the external Parquet-over-GCS tables declared in models/sources.yml.
+  # `dbt run-operation stage_external_sources` (re)creates them from the URIs in YAML,
+  # so the whole warehouse rebuilds from GCS with two commands.
+  - package: dbt-labs/dbt_external_tables
+    version: [">=0.8.0", "<1.0.0"]
+
+  # For unique_combination_of_columns -- our two real PKs are composite
+  # (event/gold are keyed on game_id + event_id), which dbt core's `unique` can't express.
+  - package: dbt-labs/dbt_utils
+    version: [">=1.1.0", "<2.0.0"]
