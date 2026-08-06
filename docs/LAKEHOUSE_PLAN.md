@@ -125,33 +125,118 @@ diagram for blog §2 + deck.
 
 Pick one optimization on the core pipeline and show a concrete before/after on a measurable metric.
 
-**Leading candidate:** the shot-map query on **clustered vs unclustered** `events_with_location` —
-report **bytes scanned + query latency** (BigQuery gives bytes free via `--dry_run`, latency via job
-stats). The gold model's `cluster_by=['game_id','period']` is already documented in-code as the
-benchmark's subject. **Alternate framing:** external Parquet source vs native BQ table (also
-available cheaply now that `dbt-external-tables` manages both).
+#### LOCKED SPEC (grilled + decided 2026-08-06)
 
-**GRILL THESE BEFORE MEASURING — they decide whether the number survives Q&A:**
+**Subject: the tracking table, not gold.** The optimization is **physical table arrangement**
+(partitioning + clustering). Measured on `nba_silver.player_location` — 737K rows/game, ~43 MB/game
+native, **~50 games ≈ 2.2 GB**.
 
-1. **What exactly is the "before"?** An unclustered/unpartitioned copy of gold, or the external-Parquet
-   read path? These measure different things (block pruning vs storage format) — pick one and be able
-   to say why it's the honest counterfactual.
-2. **Cold vs warm.** BigQuery's **result cache will hand you a fake 10× speedup**. Disable it
-   (`--nouse_cache` / `use_query_cache: false`) or the latency number is meaningless. Bytes-scanned is
-   immune to this, which is an argument for leading with bytes.
-3. **Trial count.** A single run is not a measurement — BigQuery latency has real variance from slot
-   contention. Run N trials, report median (and ideally spread), not a lucky best-case.
-4. **Scale caveat to state honestly:** at 936 rows / ~140 KiB, clustering may show little or no
-   bytes-scanned win — BigQuery has a minimum scan granularity, and small tables can live in one
-   block. Be ready to either (a) demonstrate on a synthetically scaled-up copy and say so plainly, or
-   (b) report the honest null result and explain when clustering *would* pay off. A truthful null with
-   good methodology scores better than a fabricated win.
+*Why not gold* (the original candidate): `events_with_location` is event-grain — 468 events/game,
+148 bytes/row. One full season caps at ~85 MB; even all 636 available tracking games reach only
+~40 MB. That is far under the ~1 GB where BigQuery block pruning becomes significant, so a gold
+benchmark is a **guaranteed null at any reachable scale**. The volume only exists in the 25 Hz
+tracking layer. *Multi-season PBP backfill was considered to inflate gold and REJECTED* — 15 seasons
+of PBP against 1 season of tracking is an incoherent dataset, and era schema drift is real ingestion
+risk. Staying entirely within 2015-16.
 
-- ☐ Choose the optimization + metric (bytes scanned / latency / cost) and define the counterfactual
-- ☐ Build the "before" variant and measure (cache off, N trials)
-- ☐ Build the "after" variant and measure (same conditions)
+**Workload — the access pattern shift.** Today everything is arranged around *one game at a time*
+(the shipped dashboard's pattern). The intended future is coach-style questions: any player, any
+team, any opponent, across games. Different filter ⇒ different arrangement. That mismatch **is** the
+benchmark: the "before" is not a strawman, it is the layout actually in production.
+
+Three discriminating queries:
+- **Q1** — player + one specific game (point lookup)
+- **Q2** — player, across games (broad scan)
+- **Q3** — team, across games (broad scan)
+
+**Partition key = `game_date`.** Cardinality rule: partition low/moderate, cluster high. Distinct
+values here — team ~30, **game_date ~50**, player ~300. Date only *feels* high-cardinality; it is the
+same order as team. Basketball has no doubleheaders, so date is 1:1 with game *for a given team* —
+one column serves both game-level and time-range questions. `game_date` already exists as a `DATE` in
+`dim_game` (also `home_team_id`/`away_team_id`, so **opponent is derivable**); joins on `game_id`.
+**No new ingestion or parsing needed.**
+
+**Variants — 7 tables.** One axis varied (cluster key) at fixed partitioning, plus the pre-partition
+baseline. All variants carry **identical columns** (incl. `opponent_team_id`) — only the physical
+arrangement differs, or the bytes-scanned numbers aren't comparable.
+
+| # | Partition | Cluster | Role |
+|---|---|---|---|
+| A | none | game | **the "before"** — shipped today |
+| B | date | game | isolates partitioning alone |
+| C | date | player | player-first, single |
+| D | date | team | team-first, single |
+| E | date | (player, team) | 2nd column: **no new info** (team determined by player) |
+| F | date | (team, player) | 2nd column: **genuinely refines** |
+| G | date | (player, opponent) | 2nd column: new info, but below block granularity? |
+
+Attribution: A→B = value of partitioning. B→C = value of switching cluster key. C/D/E/F/G = cluster
+order + second-column contribution. Three variants (A, B, and one more) would suffice for the bare
+before/after; the extra tables are cheap and convert asserted claims into measured ones.
+
+**PRE-REGISTERED PREDICTIONS** (recorded *before* measuring — this is what makes it a benchmark and
+not an anecdote):
+
+| | Q1 player+game | Q2 player, all games | Q3 team, all games |
+|---|---|---|---|
+| A | poor | poor | poor |
+| B | good | poor | poor |
+| C | **best** | **best** | poor |
+| D | poor | poor | **best** |
+| E | ≈ C | ≈ C | ≈ C (poor) |
+| F | good | good | **best** |
+| G | ≈ C | ≈ C | poor |
+
+Expected thesis: **F wins on total** — C is the specialist that collapses on team questions, F gives
+up a little and keeps both. *The composite key beats the specialist because real workloads are mixed.*
+E and G expected flat vs C, supporting the practical takeaway: **the leading cluster column does
+nearly all the work.**
+
+**Decision rule:** minimize total bytes across query types, **assuming equal weighting** between
+player and team questions (stated assumption — measurement gives the *cost* of the trade-off, not the
+*choice*; picking a side needs domain knowledge no benchmark supplies).
+
+**Metric.** **Bytes scanned is the headline** — deterministic, what BigQuery bills, and a property of
+the arrangement itself. Latency is secondary: median of ~10 runs with spread, because it reflects the
+arrangement *plus* whatever else the cluster is doing. **Result cache OFF** (`--nouse_cache`) or the
+latency number is fabricated; bytes is immune either way.
+
+**Sample:** ~50 games **spread across the league** (not one team), **weighted** so a few teams have
+~8 games each — otherwise a player's team appears in ~2 of 50 games and the cross-game queries have
+nothing to span. Sampling rule fixed in advance and not touched after seeing results.
+
+**Disclosed limitations** (blog is graded on methodology clarity, not the number):
+1. ~1 game/date in our sample vs ~7 at full season scale — date pruning will look **flattering**.
+   Include a rough back-of-envelope projection to full scale, not a computation.
+2. Equal weighting assumed between player and team questions.
+3. ~1s fixed BigQuery per-query overhead (noted in `app/queries.py`) damps the latency ratio — expect
+   bytes to improve far more than latency, and explain *why* the two disagree.
+4. `game_id` runs sequentially through the season, so it **correlates with date**. Variant A may prune
+   Q1 better than "no partitioning" implies. If so, call it out — an existing key doing hidden work.
+
+**Blast radius: additive only.** Variants are new tables in a **scratch dataset**, built by reading
+from silver. `player_location`, `dim_game`, gold, the dbt models, and the app are all **untouched**;
+the scratch dataset drops without a trace. (Adopting a winning arrangement into a real table is a
+separate, optional post-benchmark decision — and an arrangement change, not a schema change.)
+
+#### Build checklist
+
+- ☑ Choose the optimization + metric and define the counterfactual (locked above)
+- ☐ Extend `games.csv` to ~50 games (weighted league-spread sample); resilient runner (failures logged,
+  not fatal) — see tracking-QC note below
+- ☐ Download + parse tracking for the sample (local, ~1–2 hrs background)
+- ☐ Build the 7 variants in a scratch dataset (identical columns, arrangement-only differences)
+- ☐ Measure: 3 queries × 7 variants, bytes via dry-run + latency median-of-10, cache off
+- ☐ Compare results against the pre-registered prediction table — including where it was wrong
 - ☐ Produce a clean chart/table of the delta (for blog + deck)
-- ☐ Write up methodology — the blog rubric grades *methodology clarity*, not just the number
+- ☐ Write up methodology + the four disclosed limitations
+
+**Tracking-QC note (surfaced while planning the load):** game `0021500622` was dropped manually last
+term for misaligned clocks (37% of events missing moments). At ~50 games that doesn't scale — replace
+the manual drop with **per-game QC metrics** (event coverage %, located-shot rate) stored as a model,
+with gold carrying a quality flag instead of games being silently excluded. Note that
+`parse_tracking.py` is **PBP-independent**, so the alignment problem does **not** affect
+`player_location` — the benchmark is immune to it; only gold's shot locations are degraded.
 
 ### Gap 3 — Deep Dive: Text-to-SQL agent (Option 2)
 
