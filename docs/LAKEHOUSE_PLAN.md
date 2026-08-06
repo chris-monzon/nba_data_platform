@@ -228,8 +228,18 @@ separate, optional post-benchmark decision — and an arrangement change, not a 
   636 archives are listed in the upstream repo's `/data`. **Gotcha:** team abbreviations differ between
   sources (`PHX`/`PHO`, `BKN`/`BRK`, `CHA`/`CHO`) — needs an alias map or games silently drop. Verify
   the join matches the expected count before trusting it.
-- ☐ Select ~50 games (weighted league-spread: a few teams at ~8 games each, rest scattered) — the
-  sampling rule is fixed in advance and NOT revised after seeing results
+- ☐ Select ~50 games. **SAMPLING RULE (fixed 2026-08-06, coverage-based — NOT revised after seeing
+  results):**
+  1. Rank all 30 teams by number of `.7z` archives available upstream (tracking coverage).
+  2. Take the **top 5 by coverage**, forcing **GSW and CLE** into that set (already in the manifest;
+     2016 Finals matchup, so shot maps are recognizable in the demo).
+  3. **~8 games from each** of those 5 teams ⇒ ~40 games.
+  4. **~10 more scattered** across the remaining teams to keep the league spread.
+
+  Rationale to state in the write-up: coverage-based selection is mechanical and stated in one
+  sentence — it does not look like teams were picked to flatter the result. The weighting exists so a
+  player's team appears in ~8 of 50 games rather than ~2, which is what makes the cross-game queries
+  (Q2/Q3) have anything to span.
 - ☐ Resilient runner — per-game failures logged and skipped, not fatal (see tracking-QC note below)
 - ☐ Download + parse tracking for the sample (local, ~1–2 hrs background).
   **Footprint: ~87 MiB/game bronze raw JSON, ~15 MiB/game silver parquet** ⇒ ~50 games ≈ 4.3 GB bronze,
