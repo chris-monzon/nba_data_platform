@@ -443,8 +443,9 @@ Graded deliverables (from the plan):
 
 - ☑ **GCP env still live (verified 2026-08-06):** bucket `nba-data-architecture-lake` (bronze/ + silver/),
   all 8 external + native silver tables, gold `events_with_location` clustered by (game_id, period) all
-  intact in project `nba-data-architecture`. Gold sanity: 936 events / 173 located / 2 games — matches
-  last-term validation exactly.
+  intact in project `nba-data-architecture`. Gold sanity at the time: 936 events / 173 located / 2 games,
+  matching last-term validation exactly. **Superseded 2026-08-06 by the Gap 2 scale-up — gold is now
+  19,791 events / 6,293 located / 43 games** (2015-10-27 → 2016-01-23).
 - ☑ **Target project = `nba-data-architecture`** (decided 2026-08-06). NOTE: a NEW empty project
   `msds681-lakehouse` exists and is the *active* gcloud project this term, but the lakehouse work STAYS in
   `nba-data-architecture` (all data there; zero migration). dbt profile pins `project: nba-data-architecture`

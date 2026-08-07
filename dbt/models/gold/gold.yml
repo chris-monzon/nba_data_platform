@@ -15,9 +15,15 @@ models:
       Clustered on (game_id, period) -- single-game/period dashboard reads prune to a few blocks.
       This clustering is the subject of the performance benchmark (docs/LAKEHOUSE_PLAN.md, Gap 2).
 
-      Expected for the current manifest: 936 rows, 173 with a shot location, 2 games. Game
-      0021500622 contributes 0 located shots (its tracking is corrupt -- documented data-quality
-      rejection), so its events are present with NULL location.
+      Expected for the current 43-game manifest: 19,791 rows across 43 games, 6,293 with a shot
+      location, spanning 2015-10-27 to 2016-01-23. Located shots cover 42 of the 43 games.
+
+      Shot-location coverage is UNEVEN by design, and consumers should not assume it is complete:
+      the median game locates 90.9% of its shots, but 8 games fall below 80% (PBP/tracking clock
+      misalignment) and game 0021500659 contributes 0 (its source archive holds no tracking data
+      at all). Per-game quality metrics live in `ingestion/parse_report.csv`. Nothing is dropped --
+      unlocatable shots are present with NULL location, so counts of EVENTS are complete while
+      counts of LOCATED shots are not.
     tests:
       - dbt_utils.unique_combination_of_columns:
             arguments:
