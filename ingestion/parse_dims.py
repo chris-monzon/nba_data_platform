@@ -97,6 +97,9 @@ def _process(game: Game, output_root: str, force: bool) -> None:
           f"teams={len(frames['dim_team'])} roster={len(frames['roster'])} -> silver/")
 
 
+parse_game = _process  # match parse_tracking / parse_shot_locations so runners can treat all three alike
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description="Extract silver dimensions from tracking JSON headers.")
     p.add_argument("--games", nargs="*", help="game_id(s) to process (default: all in manifest)")

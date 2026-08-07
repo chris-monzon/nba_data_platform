@@ -14,8 +14,13 @@
 --
 -- Resolves the M:M between events and their direct participants (shooter/assister, fouler/fouled,
 -- etc.). `role` is event-type-dependent semantics -> left NULL now, decoded later (additive,
--- non-breaking). PK = (game_id, event_id, player_id); a player can't fill two slots of one event,
--- so player-keyed is collision-free and is the natural participant grain.
+-- non-breaking).
+--
+-- PK = (game_id, event_id, participant_slot). NOT player-keyed: a player CAN fill two slots of one
+-- event -- on a jump ball the winner is both the jumper (PLAYER1) and the tip recipient (PLAYER3).
+-- The 2-game sample had no such event, so the original player-keyed PK looked collision-free; it
+-- broke on 3 events at 43 games. The unpivot emits exactly one row per slot, so slot-keyed is unique
+-- by construction.
 
 with unpivoted as (
 

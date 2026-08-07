@@ -48,10 +48,17 @@ models:
       EVENT <-> PLAYER bridge: the PLAYER1/2/3 repeating group normalized to one row per direct
       participant. Filtered to real players (PERSON1-3TYPE in 4,5), which keeps the FK to
       dim_player clean.
+
+      GRAIN = (game_id, event_id, participant_slot). It was originally declared as
+      (game_id, event_id, player_id) on the assumption that one player cannot fill two slots of
+      one event. That is FALSE: on a jump ball the winner is both the jumper (PLAYER1) and the
+      player the tip goes to (PLAYER3) -- "Jump Ball Lopez vs. Canaan: Tip to Lopez" puts id
+      201577 in slots 1 and 3. The 2-game sample contained no such event, so the wrong key passed;
+      going to 43 games surfaced 3 of them. The slot is what makes a participant row unique.
     tests:
       - dbt_utils.unique_combination_of_columns:
             arguments:
-              combination_of_columns: [game_id, event_id, player_id]
+              combination_of_columns: [game_id, event_id, participant_slot]
     columns:
       - name: player_id
         description: Real player only; the bridge excludes team ids, officials, and empty slots.
