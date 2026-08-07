@@ -426,13 +426,44 @@ dropping 5.3% of `description`, `role` sitting NULL when three relationships ver
 
 > Fallback option if this stalls: ML make-probability model (Option 3). **Not needed — Option 2 shipped.**
 
-### Gap 4 — Blog post + Final presentation
+### Gap 4 — Blog post + Final presentation ← **ALL THAT REMAINS**
 
 - ☐ **Blog post** (45 pts, 1000–1600 words): problem/domain, architecture + diagram, implementation
   & trade-offs, deep-dive + eval, benchmark numbers, visuals, reflection. Link public repo.
 - ☐ **Final presentation** (35 pts, 7 min + 5 min Q&A): recap, architecture (call out dbt), live
   end-to-end demo, deep-dive demo, benchmark results, one key trade-off.
 - ☐ Banner image for the blog.
+
+#### START HERE — the material already exists
+
+**Gaps 1–3 are code-complete and merged.** Nothing needs building; the work is **compression and
+voice**. The two scaffolds below carry every measured number and between them far exceed 1,600
+words, so the job is cutting, not researching.
+
+| asset | what it gives you |
+|---|---|
+| [`BENCHMARK_WRITEUP_DRAFT.md`](BENCHMARK_WRITEUP_DRAFT.md) | Gap 2 §1–§9, ⭐-marked for compression. Budget ~250–350 words |
+| [`GAP3_WRITEUP_DRAFT.md`](GAP3_WRITEUP_DRAFT.md) | Gap 3 §1–§10, same convention. Budget ~300–400 words |
+| [`GAP3_DESIGN_DECISIONS.md`](GAP3_DESIGN_DECISIONS.md) | TS1–TS13 with rejected alternatives — the trade-off discussion the rubric asks for |
+| [`project-dbt-migration-decisions`](../dbt/) (memory) | D1–D9 + Q&A defense prep for the dbt section |
+| `docs/architecture.html`, `docs/dbt_lineage_graph.png` | architecture + lineage visuals |
+| `benchmark/benchmark_delta.png`, `benchmark/results.csv` | benchmark chart + raw numbers |
+| `agent/eval_results.json` | per-question agent output, for quoting a real refusal verbatim |
+| `schema/er_diagram.md`, `schema/CHANGES.md` | schema visual + numbered design changes |
+
+**Screenshots still to capture** (`GAP3_WRITEUP_DRAFT.md` §10): the Ask tab rendering a shot map,
+and — most persuasive — the Ask tab *refusing*, with the conference explanation visible.
+Run: `uv run streamlit run app/streamlit_app.py`.
+
+**The through-line worth building the post around:** every new consumer of the warehouse surfaced a
+latent defect, and each one was *an assumption written as a comment that happened to hold on the
+small sample*. Scaling 2→43 games found a wrong primary key; building the agent found a lossy
+`coalesce` and made points computable for the first time. That single thread ties all three gaps
+together and is more interesting than any individual number.
+
+**Word budget is the binding constraint.** 1,000–1,600 total across problem/domain, architecture,
+implementation, deep dive, benchmark, visuals and reflection — so the benchmark and deep dive get
+roughly 600–750 words *combined*.
 
 ---
 
@@ -444,6 +475,11 @@ dropping 5.3% of `description`, `role` sitting NULL when three relationships ver
 | M1 — Bronze Layer (5) | Raw cloud layer + data footprint (source/format/size/update pattern) | ☐ |
 | M2 — Silver Layer & Deep-Dive Plan (5) | Refined silver + which deep-dive + why + eval plan | ☐ |
 | M3 — dbt, Benchmark Plan & Deep-Dive Status (5) | dbt set up + benchmark plan + deep-dive status | ☐ |
+
+> **Status unconfirmed, deliberately deprioritized.** These boxes were never ticked in this repo,
+> but the deck lives in Google Slides outside it, so ☐ here does not mean "not submitted".
+> Raised 2026-08-06 and Christopher chose to focus on the build instead. **Confirm against Canvas
+> before spending time on them** — don't re-litigate from this table alone.
 
 ---
 
