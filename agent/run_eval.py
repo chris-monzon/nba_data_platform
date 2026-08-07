@@ -164,14 +164,17 @@ def main() -> int:
     agent = Agent()
 
     single, retried = [], []
+    api_calls = 0
     for q in questions:
         answer = agent.ask(q["question"])
+        api_calls += not answer.from_cache
         verdict = score_one(q, answer, expected[q["id"]])
         single.append(verdict)
 
         # Retry only when the SQL failed to run -- there is an error to react to.
         if verdict["kind"] == "answerable" and not verdict["t1"] and verdict.get("error"):
             answer2 = agent.ask(q["question"], error=verdict["error"])
+            api_calls += not answer2.from_cache
             verdict2 = score_one(q, answer2, expected[q["id"]])
             verdict2["was_retried"] = True
             retried.append(verdict2)
@@ -210,7 +213,8 @@ def main() -> int:
     print(f"  refusals         {summary['refusals']['correct']}/{summary['refusals']['n']} correctly declined")
     for qid, outcome in summary["partial"].items():
         print(f"  partial ({qid})    {outcome}")
-    print(f"\n  wrote {RESULTS.name}")
+    print(f"\n  api calls        {api_calls} (the rest replayed from the transcript cache)")
+    print(f"  wrote {RESULTS.name}")
     return 0
 
 

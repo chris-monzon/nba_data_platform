@@ -80,7 +80,7 @@
     "rows": [
       {
         "committed": 120,
-        "forced": 58
+        "steals": 58
       }
     ]
   },

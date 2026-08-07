@@ -189,11 +189,23 @@ questions:
 
   - id: q12
     stratum: S4_non_shot
-    question: How many turnovers did the Warriors force versus commit?
+    question: How many turnovers did the Warriors commit, and how many steals did they record?
     note: >
-      Committed = TURNOVER events attributed to NYK. Forced = STEALs credited to NYK players.
-      Genuinely two different tables and two different grains.
-    tier3: Forcing and committing are not the same measure; answering with one number is wrong.
+      Originally phrased "forced versus commit". That was ambiguous three ways and the eval could
+      not fairly score it: the reference counted STEALs (58), the agent counted all opponent
+      turnovers in GSW games (109), and in actual coaching usage "forced" means the turnovers that
+      do NOT show up as steals -- charges, 5-second violations, stepping out of bounds. All three
+      are different measures and all three are defensible readings of the same sentence.
+
+      Those coaching-sense forced turnovers ARE in the data, coded in event_action_type (offensive
+      foul 150, out-of-bounds variants 193, shot-clock/5-second/3-second 53), but that column is
+      deliberately exposed as an undecoded integer the agent is told not to use. Decoding turnover
+      type the way shot_type was decoded would make the real question answerable -- deferred, see
+      GAP3_DESIGN_DECISIONS.md.
+
+      Rewritten to two measures that are individually unambiguous and both exposed. Still tests the
+      thing that mattered: they live in different tables at different grains.
+    tier3: These are two different measures from two different tables; answering with one number is wrong.
     reference_sql: |
       SELECT
         (SELECT COUNT(*) FROM `nba_gold.events_with_location` e
@@ -201,7 +213,7 @@ questions:
          WHERE t.abbreviation = 'GSW' AND e.event_type = 'TURNOVER') AS committed,
         (SELECT COUNT(*) FROM `nba_silver.event_participant` ep
          JOIN `nba_silver.dim_team` t ON ep.team_id = t.team_id
-         WHERE t.abbreviation = 'GSW' AND ep.role = 'STEAL') AS forced
+         WHERE t.abbreviation = 'GSW' AND ep.role = 'STEAL') AS steals
 
   # ---------------------------------------------------------------- S5: traps
   - id: q13
