@@ -33,9 +33,62 @@ models:
         tests: [not_null]
       - name: event_id
         tests: [not_null]
+      - name: event_type
+        description: >
+          Decoded event kind. This table is the FULL event spine, not just shots -- REBOUND (4,496),
+          MISSED_SHOT (3,982), MADE_SHOT (3,254), FREE_THROW (2,010), SUBSTITUTION (1,875), FOUL
+          (1,849), TURNOVER (1,207), TIMEOUT (542), PERIOD_BEGIN/END, VIOLATION, INSTANT_REPLAY,
+          JUMP_BALL, EJECTION. Only the LOCATION columns are shot-only. Note "shots" conventionally
+          means field-goal attempts (MADE_SHOT + MISSED_SHOT); FREE_THROW is a separate type and is
+          normally excluded.
+      - name: event_action_type
+        description: Raw EVENTMSGACTIONTYPE subtype integer, undecoded. Not meaningful without a lookup; prefer event_type.
+      - name: event_player_name
+        description: Primary actor's name -- the only place a player is addressable by name in this table.
+      - name: event_team_id
+        description: >
+          The acting team as an INTEGER id (e.g. 1610612752), not a name. Join nba_silver.dim_team
+          to resolve a name or abbreviation; there is no team name anywhere in this table.
+      - name: shot_player_id
+        description: Shooter id from the tracking-derived shot_location join. Equals event_player_id for located shots; NULL otherwise.
+      - name: shooter_x
+        description: >
+          THE SHOT-CHART LOCATION -- the shooter's feet at release, in feet on a 94x50 court.
+          Use this (with shooter_y) for "where did X shoot from" and for plotting. NULL when the
+          shot could not be located.
+      - name: shooter_y
+        description: Companion to shooter_x. Court is 50 ft wide; both hoops sit at y = 25.
+      - name: ball_x
+        description: >
+          Ball position at release -- NOT the shot-chart location. Exposed because it is the
+          official-NBA basis for shot distance, but shooter_x/shooter_y is what the dashboard plots
+          and what shot_distance is measured from. Do not substitute one for the other.
+      - name: ball_y
+        description: Companion to ball_x. See the caution on ball_x.
+      - name: release_game_clock
+        description: Game clock at the detected release instant, from tracking. Diagnostic; not the PBP event clock.
       - name: has_shot_location
-        description: TRUE when the shot was successfully located from the ball trajectory.
+        description: >
+          TRUE when the shot was successfully located from the ball trajectory. THIS IS A COVERAGE
+          FLAG, NOT AN INCIDENTAL DETAIL: counts of EVENTS are complete, counts of LOCATED shots are
+          not (87% overall, uneven by game). "How many shots did X take" should NOT filter on it;
+          "where did X shoot from" necessarily does -- so the two have different denominators.
         tests: [not_null]
+      - name: is_three_pbp
+        description: >
+          Was it a three, per the OFFICIAL PBP call? Never NULL for a field goal. USE THIS to count
+          threes and to compute points -- NOT `is_three` below, which is geometric, NULL for the 943
+          unlocated attempts, and disagrees with the official call on ~18% of the rest.
+      - name: points
+        description: >
+          Points scored on this event (3/2/1, 0 for a missed attempt, NULL for non-attempts). The
+          only way to get points from this table: free throws carry no geometry and unlocated field
+          goals carry no is_three, so points cannot be reconstructed from the other columns.
+      - name: shot_type
+        description: >
+          Shot descriptor for field goals -- "Jump Shot", "Pullup Jump Shot", "Driving Reverse
+          Layup", "Alley Oop Dunk" and 45 more. Composite, so match with LIKE on a fragment
+          ("%Pullup%") rather than equality. NULL for non-field-goals.
       - name: shot_distance
         description: >
           Feet from the nearest hoop to the shooter's release position (hoops at (5.25,25) and

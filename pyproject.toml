@@ -19,6 +19,8 @@ dependencies = [
     "streamlit",
     "matplotlib",     # court rendering
     "dbt-bigquery>=1.12.0",
+    "google-genai>=2.12.1",
+    "python-dotenv>=1.2.2",
 ]
 
 # This is an application, not a distributable library — tell uv not to build it as a package.

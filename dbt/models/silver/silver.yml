@@ -41,7 +41,50 @@ models:
                   to: ref('dim_player')
                   field: player_id
       - name: shot_made_flag
-        description: TRUE/FALSE for field goals (types 1/2); NULL for free throws and non-shots by design.
+        description: >
+          Did the attempt go in? Covers ALL scoring attempts -- field goals AND free throws. NULL
+          only for events that are not attempts (rebounds, fouls, substitutions...). Free throws
+          were previously NULL here, which made points uncomputable; PBP has no made/missed field
+          for a free throw, so it is read from the text, which partitions exactly (514 of 2,010
+          begin with "MISS", none carry both markers or neither).
+      - name: is_three_pbp
+        description: >
+          Was it a three, per the OFFICIAL PBP call? NULL for anything that is not a field-goal
+          attempt. USE THIS to count threes or compute points. It is NOT the same as gold's
+          is_three, which classifies the recovered release geometry: that one is NULL for the 943
+          attempts tracking could not locate, and the two disagree on ~18% of the rest (723
+          text-3/geometry-2, 396 the other way) because release detection has a known inward bias.
+          Sanity check: 2,082 of 7,236 attempts = a 28.8% three rate against the real 2015-16
+          league rate of ~28.4%.
+      - name: points
+        description: >
+          Points scored on this event -- 3/2 for a made field goal, 1 for a made free throw, 0 for
+          a missed attempt, NULL for events that are not scoring attempts. Sum it for a player or
+          team total; averaging over attempts gives points per attempt. There is no other way to
+          get points: it cannot be derived from shot_made_flag and is_three alone, because free
+          throws have no geometry and unlocated field goals have no is_three. Validated at 204.0
+          points per game across both teams, against the real 2015-16 average of 205.4.
+      - name: shot_type
+        description: >
+          Shot descriptor for field-goal attempts, e.g. "Jump Shot", "Pullup Jump Shot", "Driving
+          Reverse Layup", "Alley Oop Dunk". 49 values, extracted from the PBP text (which is the
+          canonical phrase for each of EVENTMSGACTIONTYPE's 52 codes). NULL for non-field-goals.
+          Composite by nature -- "Driving Floating Bank Jump Shot" is one shot -- so match with
+          LIKE/CONTAINS on a fragment ("%Pullup%", "%Layup%") rather than equality, unless you want
+          one exact descriptor. "Pull-Up" is normalized to "Pullup"; the raw source spells it both
+          ways depending on the action code.
+          (Not tested not_null here -- it is NULL by design for the 12,555 non-field-goal events.
+          assert_shot_type_is_clean.sql asserts presence and cleanliness on field goals only.)
+      - name: description
+        description: >
+          Human-readable PBP text. The source splits this across HOME/VISITOR/NEUTRAL description
+          fields; all populated ones are joined with ' | ', home first. It is NOT a single field:
+          5.3% of events (1,051 of 19,791) populate both home and visitor, because cross-team plays
+          are written from both sides -- "MISS Lopez 4' Layup | Green BLOCK (2 BLK)". An earlier
+          version coalesced these and silently kept only the first, which hid roughly half of all
+          blocks and steals from anything reading this text. Prefer the typed columns
+          (event_type, shot_made_flag, event_participant.role) over parsing this string.
+        tests: [not_null]
 
   - name: event_participant
     description: >
@@ -69,7 +112,18 @@ models:
                   to: ref('dim_player')
                   field: player_id
       - name: role
-        description: Event-type-dependent participant semantics. Decode deferred (additive, non-breaking).
+        description: >
+          Semantic role of this participant in the event. Decoded only where the meaning was
+          verified 1:1 against raw PBP across all 43 games: ASSIST (made shot, slot 2; 1888/1888),
+          BLOCK (missed shot, slot 3; 392/392), STEAL (turnover, slot 2; 659/659), and PRIMARY (slot
+          1, the event's main actor). NULL means the slot's meaning is NOT established -- notably
+          FOUL slot 2, which is probably the fouled player but is not verifiable without parsing the
+          description text. Treat NULL as "unknown", not "not applicable": do not infer a role from
+          the slot number for event types not listed above.
+        tests:
+          - accepted_values:
+                arguments:
+                  values: ['PRIMARY', 'ASSIST', 'BLOCK', 'STEAL']
 
   - name: dim_player
     description: >
@@ -78,25 +132,65 @@ models:
       Expected: 413 rows for the current 43-game manifest (deduped from the per-game slices).
     columns:
       - name: player_id
+        description: NBA player id. Join key from event.event_player_id and event_participant.player_id.
         tests: [unique, not_null]
+      - name: first_name
+        description: Given name as it appears in the tracking header.
+      - name: last_name
+        description: Family name. PBP descriptions generally use last name only.
+      - name: position
+        description: >
+          Roster position from the tracking header. Seven observed values -- G, F, C and the
+          hyphenated hybrids F-C, G-F, C-F, F-G. Hybrids are NOT normalized, so a question about
+          "guards" must decide whether G-F and F-G count; there is no single-letter primary position.
 
   - name: dim_team
-    description: Team dimension, deduped on team_id. Conference is not in our sources -> NULL.
+    description: Team dimension, deduped on team_id. 30 rows. Conference is not in our sources -> NULL.
     columns:
       - name: team_id
+        description: >
+          NBA team id (e.g. 1610612752). This is the ONLY team identifier carried on the fact
+          tables -- gold's event_team_id is this id, not a name -- so any question naming a team
+          must join here to resolve it.
         tests: [unique, not_null]
+      - name: abbreviation
+        description: Three-letter code, e.g. NYK, GSW, CLE. Matches the tracking archives' codes exactly.
+      - name: full_name
+        description: Full club name, e.g. "New York Knicks".
+      - name: conference
+        description: >
+          EMPTY -- NULL for all 30 teams; the sources do not carry it. The column exists but holds
+          no data, so a conference-based query returns an empty or all-NULL result rather than an
+          error. Do not answer conference questions from this table.
 
   - name: dim_game
-    description: One row per game. Arena is not in our sources -> NULL.
+    description: >
+      One row per game; 43 rows for the current manifest, spanning 2015-10-27 to 2016-01-23.
+      Arena is not in our sources -> NULL.
     columns:
       - name: game_id
+        description: 10-char canonical NBA game id. Join key to every fact table.
         tests: [unique, not_null]
+      - name: season_id
+        description: FK to dim_season. Single season (2015-16) in the current scope.
       - name: home_team_id
+        description: FK to dim_team. With away_team_id, this is how home/away and opponent are derived.
         tests:
           - relationships:
                 arguments:
                   to: ref('dim_team')
                   field: team_id
+      - name: away_team_id
+        description: FK to dim_team. The opponent of a given team in a game is whichever of the two ids is not theirs.
+      - name: game_date
+        description: >
+          Calendar date of the game (DATE). The ONLY date anywhere in the warehouse -- the fact
+          tables carry no date column -- so every time-based question (a month, a range, "recent")
+          must join here. Range is 2015-10-27 to 2016-01-23; there is no data outside it.
+      - name: arena
+        description: >
+          EMPTY -- NULL for all 43 games; the sources do not carry it. Same caution as
+          dim_team.conference: the column exists but holds no data.
 
   - name: dim_season
     description: Static season dimension (no source feed); the official 2015-16 calendar, approx.
@@ -111,16 +205,31 @@ models:
       stint key, so it is stable across rebuilds.
     columns:
       - name: player_team_season_id
+        description: Surrogate key -- deterministic hash of the natural stint key, stable across rebuilds.
         tests: [unique, not_null]
       - name: player_id
+        description: FK to dim_player.
         tests:
           - relationships:
                 arguments:
                   to: ref('dim_player')
                   field: player_id
       - name: team_id
+        description: >
+          FK to dim_team -- the roster the player belonged to for this stint. This is the right
+          source for "which team is this player on"; dim_player deliberately has no team column.
         tests:
           - relationships:
                 arguments:
                   to: ref('dim_team')
                   field: team_id
+      - name: season_id
+        description: FK to dim_season. One season (2015-16) in the current scope.
+      - name: valid_from
+        description: Start of the stint (SCD2). Single-season PoC, so this is the season start.
+      - name: valid_to
+        description: End of the stint, NULL while open. Every stint is open in the current load.
+      - name: is_current
+        description: >
+          TRUE for the active stint. TRUE for every row in the current single-season load, so it is
+          not a useful filter yet -- it exists for when multi-season history is added.

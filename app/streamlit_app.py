@@ -1,4 +1,4 @@
-"""Streamlit shot-map dashboard (consumer — thin view).
+"""Streamlit consumer app (thin view): a curated shot map, and an ask-anything tab.
 
 Pick a player, filter by made/miss and 2PT/3PT, and render a folded half-court
 shot chart from the gold layer. This file stays a thin view: data access lives
@@ -12,6 +12,7 @@ from __future__ import annotations
 import matplotlib.pyplot as plt
 import streamlit as st
 
+import ask
 import court
 import queries
 
@@ -29,10 +30,8 @@ def _fg_line(df) -> str:
     return f"{made}/{att} FG ({fg_pct}%) · {three}"
 
 
-def main() -> None:
-    st.set_page_config(page_title="NBA Shot Map", layout="wide")
-    st.title("NBA Shot Map")
-
+def _shot_map_tab() -> None:
+    """The original curated dashboard, unchanged: pick a game and player, filter, render."""
     games = queries.list_games()
     if not games:
         st.error("No games with located shots in the gold layer.")
@@ -72,6 +71,19 @@ def main() -> None:
         court.plot_shots(view, ax)
         ax.set_title(f"{player} — shot locations", fontsize=12)
         st.pyplot(fig, use_container_width=True)
+
+
+def main() -> None:
+    st.set_page_config(page_title="NBA Data Platform", layout="wide")
+    st.title("NBA Data Platform")
+
+    # Two views onto the SAME gold table: the dashboard built for one question shape, and an
+    # open-ended one for questions no screen was designed for.
+    shot_map, ask_tab = st.tabs(["Shot Map", "Ask"])
+    with shot_map:
+        _shot_map_tab()
+    with ask_tab:
+        ask.render()
 
 
 if __name__ == "__main__":

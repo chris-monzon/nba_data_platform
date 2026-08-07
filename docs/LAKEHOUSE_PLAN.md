@@ -403,13 +403,28 @@ graded on 3 tiers, scored single-shot *and* with one retry; new "Ask" tab beside
 dashboard.
 
 Graded deliverables (from the plan):
-- ☐ The agent: NL question → validated SQL → result over `nba_gold.events_with_location`
-- ☐ Write-up: how schema design **enabled/constrained** the agent
-- ☐ **Guardrails** — read-only, allow-list of tables/columns, row limits, SQL validation/sandboxing
-- ☐ **Empirical eval** — ~20 representative business questions, report accuracy / success rate
-- ☐ **Reflection** — where the agent fails or is unreliable, and why
+- ☑ The agent: NL question → validated SQL → result over `nba_gold.events_with_location`.
+  Gemini 3.5 Flash Lite, structured `{sql, refusal}` output, surfaced as an "Ask" tab beside the
+  untouched shot map (`agent/sql_agent.py`, `app/ask.py`).
+- ☑ **Guardrails** — dry-run plan gate (statement type + allow-list checked against BigQuery's
+  *resolved query plan*, not the SQL text), byte ceiling, row cap. 17 adversarial tests
+  (`agent/guardrails.py`, `tests/test_guardrails.py`).
+- ☑ **Empirical eval** — 19 questions frozen *before* any agent code existed; **9/15 answerable
+  single-shot, 11/15 with one retry; 12→14 executing; 3/3 refusals**; q19 partial
+  (`agent/eval_set.yaml`, `agent/eval_expected.json`, `agent/eval_results.json`).
+- ◐ Write-up: how schema design **enabled/constrained** the agent — scaffold + all numbers in
+  [`GAP3_WRITEUP_DRAFT.md`](GAP3_WRITEUP_DRAFT.md); prose written during the Gap 4 blog pass.
+- ◐ **Reflection** — four failures categorized with evidence; same scaffold, §7.
 
-> Fallback option if this stalls: ML make-probability model (Option 3).
+**Deferred, and disclosed rather than hidden** (`GAP3_WRITEUP_DRAFT.md` §9): single eval run so no
+variance estimate; T3 coverage-awareness assessed by reading, not automated; one model only —
+the harness is model-agnostic and the set is frozen, so a comparison run is a config change.
+
+**Unplanned dividend:** designing the agent found three warehouse defects — a `coalesce` silently
+dropping 5.3% of `description`, `role` sitting NULL when three relationships verify exactly, and
+`points` being uncomputable from typed columns. All fixed; see `GAP3_DESIGN_DECISIONS.md`.
+
+> Fallback option if this stalls: ML make-probability model (Option 3). **Not needed — Option 2 shipped.**
 
 ### Gap 4 — Blog post + Final presentation
 
