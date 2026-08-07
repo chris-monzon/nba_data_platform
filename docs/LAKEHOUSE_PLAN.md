@@ -206,30 +206,120 @@ latency number is fabricated; bytes is immune either way.
 nothing to span. Sampling rule fixed in advance and not touched after seeing results.
 
 **Disclosed limitations** (blog is graded on methodology clarity, not the number):
-1. ~1 game/date in our sample vs ~7 at full season scale — date pruning will look **flattering**.
-   Include a rough back-of-envelope projection to full scale, not a computation.
+1. **Date density (now measured, and it confirms the estimate).** The sample is **1.30 games/date**
+   (43 games over 33 dates) against **7.48 games/date** upstream (636 games over 85 dates). So a
+   date partition here holds ~1 game where at real density it holds ~7, and date pruning will look
+   **flattering** by roughly that factor. Include a rough back-of-envelope projection to full scale,
+   not a computation.
+   *Note on scope:* the upstream tracking data covers only **2015-10-27 → 2016-01-23** — the first
+   ~3 months, not a full season. Within that window density is genuine, so **loading all 636 games
+   would remove this limitation outright** rather than disclose it. Deferred: 636 games is ~55 GB of
+   bronze JSON against 22 GB free local disk, so it needs bronze streamed straight to GCS or deleted
+   per-game after parse, plus ~10–20 hrs of parsing. Optional expansion once the 43-game numbers exist;
+   rerunning is a config change (reload → dbt → rebuild the 7 variants), not a redesign.
 2. Equal weighting assumed between player and team questions.
 3. ~1s fixed BigQuery per-query overhead (noted in `app/queries.py`) damps the latency ratio — expect
    bytes to improve far more than latency, and explain *why* the two disagree.
-4. `game_id` runs sequentially through the season, so it **correlates with date**. Variant A may prune
-   Q1 better than "no partitioning" implies. If so, call it out — an existing key doing hidden work.
+4. `game_id` runs sequentially through the season, so it **correlates with date** — now **confirmed**:
+   sorted by `game_id`, game_date is non-decreasing across all 43 sampled games with **zero
+   violations**. So variant A's existing `game_id` clustering already encodes date order and may prune
+   date-shaped queries better than "no partitioning" implies. Expect A→B (the value of partitioning) to
+   understate what partitioning is worth on a table whose sort key is *not* accidentally chronological.
+   Call this out — it is an existing key doing hidden work, and it makes the "before" harder to beat.
 
 **Blast radius: additive only.** Variants are new tables in a **scratch dataset**, built by reading
 from silver. `player_location`, `dim_game`, gold, the dbt models, and the app are all **untouched**;
 the scratch dataset drops without a trace. (Adopting a winning arrangement into a real table is a
 separate, optional post-benchmark decision — and an arrangement change, not a schema change.)
 
+**Two latent defects the 20× data increase exposed** (both dormant at 2 games; good blog material,
+since the point is that a small sample validates less than it appears to):
+
+1. **Parquet schema drift from an all-null column.** `0021500659` locates zero shots, so pandas wrote
+   `shooter_x/y`, `ball_x/y`, `release_game_clock` as Parquet type `null` rather than `double`.
+   BigQuery unions the per-game external files by schema, so one such file broke the whole gold build
+   (`unsupported Parquet type(INT32) for GoogleSQL type(FLOAT64)`). Fixed in the *writer* —
+   `parse_shot_locations.py` now pins those columns to `float64`, so the written schema is identical
+   regardless of content. A per-game-file lake layout means **any** game can poison the shared schema.
+2. **A primary key that was wrong, not just untested.** `event_participant` declared
+   PK = `(game_id, event_id, player_id)` with the comment "a player can't fill two slots of one event."
+   False: on a jump ball the winner is both jumper (PLAYER1) and tip recipient (PLAYER3) — *"Jump Ball
+   Lopez vs. Canaan: Tip to Lopez"* puts one player id in slots 1 and 3. Zero occurrences in the 2-game
+   sample, **3 at 43 games**. Grain corrected to `(game_id, event_id, participant_slot)`, which the
+   unpivot makes unique by construction. No columns changed — `participant_slot` already existed.
+
+#### RESULTS (measured 2026-08-06, `benchmark/results.csv`)
+
+All 7 variants: 33,658,257 rows / 2.29 GB each — identical payload, arrangement-only differences.
+Subject: Porzingis (9 of 43 games) / NYK. **GB actually scanned**, cache off, 10 runs per cell:
+
+| variant | Q1 player+game | Q2 player, all games | Q3 team, all games | **TOTAL** |
+|---|---|---|---|---|
+| A none / game *(before)* | 0.0331 | 0.6526 | 0.4732 | **1.1589** |
+| B date / game | 0.0331 | 0.6526 | 0.4732 | **1.1589** |
+| C date / player | 0.0168 | **0.1780** | 0.5293 | 0.7241 |
+| D date / team | 0.0166 | 0.4884 | **0.0896** | **0.5946** ← best |
+| E date / (player, team) | 0.0143 | 0.1816 | 0.5257 | 0.7216 |
+| F date / (team, player) | **0.0052** | 0.3619 | 0.2351 | 0.6022 |
+| G date / (player, opponent) | 0.0056 | 0.1883 | 0.5275 | 0.7214 |
+
+**Best arrangement cuts total bytes 1.95× vs the shipped layout** (1.1589 → 0.5946 GB); per-query the
+gap reaches **5.3×** (Q3, A→D) and **6.4×** (Q1, A→F).
+
+**Scorecard against the pre-registered predictions** — two hits, two misses, and the misses are the
+interesting part:
+
+- ✅ **C best on Q2, D best on Q3.** The specialist beats everything on its own question.
+- ✅ **E ≈ C and G ≈ C** (0.7216 / 0.7214 vs 0.7241 — inside 0.4%). Confirms the practical takeaway:
+  **the leading cluster column does nearly all the work.** Adding a second column changed almost
+  nothing whether it was redundant (E, team determined by player) or genuinely new (G, opponent).
+- ❌ **"F wins on total" — WRONG, D did** (0.5946 vs 0.6022). The composite key came second, and the
+  margin is only 1.3%, so the honest reading is *tie, with the specialist nosing ahead* — not the
+  clean "composite beats specialist" story that was predicted. Why D holds up on the player question
+  it should have lost: player → team is a functional dependency, so clustering by team **partially
+  clusters by player for free**. E's redundancy (predicted, found) and D's free partial ordering
+  (unpredicted) are the same fact seen from two directions.
+- ❌ **"A → B shows the value of partitioning" — WRONG, A ≡ B exactly**, to four decimals, on all
+  three queries. Partitioning by date bought **literally zero**. This is *disclosed limitation #4
+  landing exactly as feared*: `game_id` is monotonic in date (verified, zero violations across 43
+  games), so the shipped table's existing `game_id` clustering **already encodes date order** and
+  prunes as well as a date partition can. The "before" was stronger than it looked, and the benchmark
+  had to beat it on cluster key rather than on partitioning. An accidental correlation was doing the
+  work of a deliberate design choice.
+
+**Latency: no movement, as predicted.** Every cell landed at 0.55–0.78s median regardless of
+arrangement, against bytes ratios up to 5.3×. Disclosed limitation #3 confirmed — BigQuery's ~1s fixed
+per-query overhead swamps the difference at this scale. The two metrics disagree because they measure
+different things: bytes is what the arrangement *causes* and what Google bills; latency at 2 GB is
+mostly the cost of asking. **Reporting only latency here would have produced a confident null.**
+
+**Methodology correction worth its own paragraph.** The plan specified collecting bytes via `dry_run`
+because dry runs are free. That **cannot measure clustering**: a dry run is a planning-time estimate,
+and BigQuery does not know which clustered blocks it can skip until it executes, so it returns the
+unpruned upper bound. The first run produced a perfect null — every variant identical on Q2/Q3 — which
+reads exactly like "clustering does nothing." It was the instrument, not the finding: the same query
+dry-runs at 0.5385 GB on both A and C while actually scanning 0.4351 vs 0.1187 GB. Headline bytes now
+come from the completed job; the dry-run figure is kept per cell as evidence of the gap (`gb_dry_run`
+in results.csv). *Partition* pruning does show up in a dry run, which is what makes the trap
+convincing — the estimate looks right until clustering is the thing being tested.
+
 #### Build checklist
 
 - ☑ Choose the optimization + metric and define the counterfactual (locked above)
-- ☐ **Write a manifest generator** — `games.csv` is hand-maintained today (the 2 existing rows were
-  typed in); there is no builder script. Tracking filenames carry date + teams but **no game_id**
-  (`01.01.2016.CHA.at.TOR.7z`), so game_id must come from joining the PBP season data on date + teams.
-  636 archives are listed in the upstream repo's `/data`. **Gotcha:** team abbreviations differ between
-  sources (`PHX`/`PHO`, `BKN`/`BRK`, `CHA`/`CHO`) — needs an alias map or games silently drop. Verify
-  the join matches the expected count before trusting it.
-- ☐ Select ~50 games. **SAMPLING RULE (fixed 2026-08-06, coverage-based — NOT revised after seeing
-  results):**
+- ☑ **Manifest generator** (`ingestion/build_manifest.py`) — `games.csv` was hand-typed for the
+  original 2-game run; this builds it mechanically. Two planning assumptions were **wrong** and are
+  corrected here:
+  - *Assumed:* game_id must come from joining PBP on date + teams, since filenames
+    (`01.01.2016.CHA.at.TOR.7z`) carry no game_id. *Actual:* the tracking JSON header carries
+    **`gameid` and `gamedate` directly** — `parse_dims.py` already reads `gamedate` from it. The
+    generator reads identity off the file, so **no PBP join at all**. This also removes a real
+    correctness risk: that join is ambiguous whenever a matchup recurs and only some meetings were
+    published, and it would mis-pair silently.
+  - *Assumed:* team abbreviations differ across sources (`PHX`/`PHO`, `BKN`/`BRK`, `CHA`/`CHO`) and
+    need an alias map. *Actual:* **both sources use the identical 30 abbreviations** — verified by
+    set comparison. No alias map needed.
+- ☑ Select ~50 games — **yielded 43**. **SAMPLING RULE (fixed 2026-08-06, coverage-based — NOT
+  revised after seeing results):**
   1. Rank all 30 teams by number of `.7z` archives available upstream (tracking coverage).
   2. Take the **top 5 by coverage**, forcing **GSW and CLE** into that set (already in the manifest;
      2016 Finals matchup, so shot maps are recognizable in the demo).
@@ -238,24 +328,63 @@ separate, optional post-benchmark decision — and an arrangement change, not a 
 
   Rationale to state in the write-up: coverage-based selection is mechanical and stated in one
   sentence — it does not look like teams were picked to flatter the result. The weighting exists so a
-  player's team appears in ~8 of 50 games rather than ~2, which is what makes the cross-game queries
+  player's team appears in ~8 of 43 games rather than ~2, which is what makes the cross-game queries
   (Q2/Q3) have anything to span.
-- ☐ Resilient runner — per-game failures logged and skipped, not fatal (see tracking-QC note below)
-- ☐ Download + parse tracking for the sample (local, ~1–2 hrs background).
-  **Footprint: ~87 MiB/game bronze raw JSON, ~15 MiB/game silver parquet** ⇒ ~50 games ≈ 4.3 GB bronze,
-  ~750 MB silver parquet, ~2.2 GB as a native BQ table.
-- ☐ Build the 7 variants in a scratch dataset (identical columns, arrangement-only differences)
-- ☐ Measure: 3 queries × 7 variants, bytes via dry-run + latency median-of-10, cache off
-- ☐ Compare results against the pre-registered prediction table — including where it was wrong
-- ☐ Produce a clean chart/table of the delta (for blog + deck)
-- ☐ Write up methodology + the four disclosed limitations
 
-**Tracking-QC note (surfaced while planning the load):** game `0021500622` was dropped manually last
-term for misaligned clocks (37% of events missing moments). At ~50 games that doesn't scale — replace
-the manual drop with **per-game QC metrics** (event coverage %, located-shot rate) stored as a model,
-with gold carrying a quality flag instead of games being silently excluded. Note that
-`parse_tracking.py` is **PBP-independent**, so the alignment problem does **not** affect
-`player_location` — the benchmark is immune to it; only gold's shot locations are degraded.
+  **Why 43 and not 50:** head-to-head games between two top-5 teams count toward both teams' quotas,
+  so 5 × 8 = 40 slots collapse to 33 unique games; + 10 scatter = 43. The rule was left as written
+  rather than tuned to hit a round number. Result: all 30 teams present, top 5 at 8 games each,
+  ~1.9 GB — still well clear of the ~1 GB threshold the benchmark needs. Games already in the manifest
+  are force-included (they are ingested and in BigQuery; dropping them would orphan loaded data).
+- ☑ Resilient runner (`ingestion/run_all.py`) — failures are **per-stage, not per-game**: a game whose
+  shot locating fails keeps its tracking rows, because `parse_tracking` is PBP-independent and
+  `player_location` (the benchmark subject) is unaffected by clock misalignment. Nothing is dropped
+  silently; every failure and QC number lands in `ingestion/parse_report.csv`, and excluding a game is
+  a later explicit decision made against that report. `fetch_pbp` no longer raises on a game with no
+  PBP rows — it records and continues, so one bad game can't cost the other 42.
+- ☑ Download + parse tracking for the sample. **Cloud execution was considered and rejected**: measured
+  cost is ~17s/game (tracking 7.5s, dims 4.5s, shots 4.8s) plus a one-time ~8s season-CSV load, so 43
+  games is **~12 min serial** — less than it would take to finish the stub `ingestion/Dockerfile` and
+  stand up Cloud Run. The runner parallelizes per game anyway (`--workers`), which is what would make
+  the optional all-636 expansion cheap (~3 hrs serial → ~20 min on 12 cores).
+  **Footprint (measured): 3.9 GB bronze JSON for 43 games** (~90 MiB/game), ~15 MiB/game silver parquet,
+  ~1.9 GB as a native BQ table.
+- ☑ Build the 7 variants in a scratch dataset (`benchmark/build_variants.py` → `nba_benchmark`;
+  identical columns, arrangement-only differences; 2.29 GB each). Additive — silver/gold/app untouched.
+- ☑ Measure: 3 queries × 7 variants (`benchmark/run_benchmark.py`), **actual** bytes + latency
+  median-of-10, cache off. Dry-run bytes retained per cell but NOT the headline (see correction above).
+- ☑ Compare results against the pre-registered prediction table — 2 hits, 2 misses, both recorded
+- ☑ Produce a clean chart/table of the delta — `benchmark/plot_results.py` →
+  `benchmark/benchmark_delta.png`. Two panels: stacked total bytes by query (composition shows the
+  winner is the variant with no catastrophic column, not the best-at-one-question specialist), and
+  bytes-vs-latency relative to the shipped layout (the reason bytes had to be the headline).
+- ☐ Write up methodology + the four disclosed limitations
+- ☐ **DROP the `nba_benchmark` scratch dataset — after the blog post is submitted (due Fri 2026-08-14).**
+  It holds 7 × 2.29 GB ≈ **16 GB** of BigQuery storage and accrues cost until removed. Everything the
+  write-up needs is already captured in `benchmark/results.csv` and `benchmark/benchmark_delta.png`,
+  and `benchmark/build_variants.py` rebuilds it from silver in one command, so nothing is lost:
+  `bq rm -r -f -d nba-data-architecture:nba_benchmark`
+
+**Tracking QC — measured across all 43 games** (`ingestion/parse_report.csv`). The manual drop of
+`0021500622` last term is replaced by per-game metrics; nothing is excluded silently.
+
+*Result: **43/43 games ran every stage with zero failures**, producing **33.7 M `player_location` rows**
+(683 MB silver Parquet, 552 MB of it `player_location`).* Shot locating: **median 90.9%, mean 87.0%**
+(6,293 of 7,236 shots located), 22 of 43 games at ≥90%.
+
+Two distinct failure modes, not one:
+- **Clock misalignment** (the known one) — 8 games below the 80% floor, worst `0021500622` at 46.9%.
+  So the problem is **real but not widespread**: it materially degrades ~19% of games and cripples one.
+- **Empty source archive** (new) — `0021500659` is a **1 MB shell**: 466 events, **zero moments**, so it
+  contributes **0 rows**. Every stage "succeeded" while writing nothing. Silent-empty is the failure most
+  likely to reach the warehouse unnoticed, so `run_all.py` now scores *output* rather than just exit
+  status and flags it separately from low-located. 1 of 43 archives (2.3%) is a shell — budget for a
+  similar rate if the load is ever expanded to all 636.
+
+**This does not affect the benchmark.** `parse_tracking.py` is PBP-independent, so clock misalignment
+cannot touch `player_location` — only gold's shot locations degrade. The one game that *does* matter is
+`0021500659`, because 0 rows means it adds nothing to the benchmark table; it is a candidate for
+exclusion on data-absence grounds, not quality grounds. Still an explicit decision, not an automatic drop.
 
 ### Gap 3 — Deep Dive: Text-to-SQL agent (Option 2)
 
