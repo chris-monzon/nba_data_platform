@@ -391,8 +391,16 @@ exclusion on data-absence grounds, not quality grounds. Still an explicit decisi
 
 ### Gap 3 — Deep Dive: Text-to-SQL agent (Option 2)
 
-Natural-language → SQL over the curated gold layer, backed by Claude. Rendered through the
-existing shot-map app as the surface.
+Natural-language → SQL over the curated gold layer. Rendered through the existing shot-map app as
+the surface.
+
+**Design grilled + locked 2026-08-06 — see [`GAP3_DESIGN_DECISIONS.md`](GAP3_DESIGN_DECISIONS.md)**
+for the 13 decisions (`TS1`–`TS13`), the alternatives rejected and why, and the two dbt bugs the
+design work uncovered. Summary: Gemini free tier; 6-table allow-list (gold + 4 dims +
+`event_participant`); schema context generated from the dbt manifest + a conventions glossary;
+guardrails enforced against BigQuery's resolved query plan; 18-question eval frozen before build,
+graded on 3 tiers, scored single-shot *and* with one retry; new "Ask" tab beside the untouched
+dashboard.
 
 Graded deliverables (from the plan):
 - ☐ The agent: NL question → validated SQL → result over `nba_gold.events_with_location`
