@@ -7,8 +7,8 @@ models:
       Conformed semantic event spine -- one row per PBP event. The fact table the gold mart is
       built on. Native/materialized because the conform is real compute ("materialize where the
       compute is"); range-partitioned on season_start_year, clustered on game_id.
-      Expected for the current 2-game manifest: 936 rows (491 + 445). That count is documented
-      rather than tested, so adding a game does not break the build.
+      Expected for the current 43-game manifest: 19,791 rows across 43 games. That count is
+      documented rather than tested, so adding a game does not break the build.
     tests:
       - dbt_utils.unique_combination_of_columns:
             arguments:
@@ -75,7 +75,7 @@ models:
     description: >
       Bio-only player dimension, deduped on player_id. A player's team is time-varying, so it is
       NOT an attribute here -- roster history lives in player_team_season. See schema/CHANGES.md (#5).
-      Expected: 27 rows for the current manifest (deduped from 52 per-game slices).
+      Expected: 413 rows for the current 43-game manifest (deduped from the per-game slices).
     columns:
       - name: player_id
         tests: [unique, not_null]
