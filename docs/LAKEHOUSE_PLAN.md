@@ -358,7 +358,10 @@ convincing — the estimate looks right until clustering is the thing being test
   `benchmark/benchmark_delta.png`. Two panels: stacked total bytes by query (composition shows the
   winner is the variant with no catastrophic column, not the best-at-one-question specialist), and
   bytes-vs-latency relative to the shipped layout (the reason bytes had to be the headline).
-- ☐ Write up methodology + the four disclosed limitations
+- ◐ Write up methodology + the four disclosed limitations — **draft scaffold done**
+  (`docs/BENCHMARK_WRITEUP_DRAFT.md`): structure, must-hit points and every measured number,
+  deliberately NOT prose. Final wording gets written in Christopher's own voice during the Gap 4
+  blog pass. Sections are marked for which survive compression into the ~250-350 blog words.
 - ☐ **DROP the `nba_benchmark` scratch dataset — after the blog post is submitted (due Fri 2026-08-14).**
   It holds 7 × 2.29 GB ≈ **16 GB** of BigQuery storage and accrues cost until removed. Everything the
   write-up needs is already captured in `benchmark/results.csv` and `benchmark/benchmark_delta.png`,
