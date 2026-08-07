@@ -24,6 +24,30 @@
 -- so the SAME logic becomes a MERGE source if this is ever extended to live nightly accumulation
 -- -- at which point this becomes materialized='incremental' with unique_key=['game_id','event_id'].
 
+with src as (
+
+    -- Resolve the two forms of the PBP description text ONCE; several columns below derive from
+    -- them and the expressions are not trivial.
+    --
+    --   description  -- every populated half, joined. The human-readable record of the play.
+    --   actor_desc   -- the ACTING player's half only. On a blocked shot the opponent's half is
+    --                   "Green BLOCK (2 BLK)", which is a different sentence about a different
+    --                   player; deriving the shooter's attributes from it would be wrong. Picking
+    --                   the half without "BLOCK" isolates the actor. For every non-blocked event
+    --                   only one half is populated, so this is a no-op there.
+    select
+        *,
+        (select string_agg(d, ' | ' order by pos)
+         from unnest([HOMEDESCRIPTION, VISITORDESCRIPTION, NEUTRALDESCRIPTION]) d with offset pos
+         where d is not null)                                        as description,
+        (select h
+         from unnest([HOMEDESCRIPTION, VISITORDESCRIPTION, NEUTRALDESCRIPTION]) h
+         where h is not null and strpos(h, 'BLOCK') = 0
+         limit 1)                                                    as actor_desc
+    from {{ ref('stg_pbp') }}
+
+)
+
 select
     season_start_year,                                              -- INT, partition key
     concat(cast(season_start_year as string), '-',
@@ -59,9 +83,18 @@ select
     EVENTMSGTYPE       as event_type_code,                          -- raw code, for traceability
     EVENTMSGACTIONTYPE as event_action_type,                        -- subtype passthrough
 
-    -- Field-goal made/miss only (types 1/2); FREE_THROW and non-shots are NULL by design.
+    -- Did the attempt go in? Covers ALL scoring attempts: field goals AND free throws.
+    --
+    -- Free throws were previously NULL here "by design", which made points uncomputable from typed
+    -- columns -- the single most basic basketball question. PBP carries no made/missed field for a
+    -- free throw; the only signal is the text, and it is an exact partition: of 2,010 free throws,
+    -- 514 begin with "MISS" and 1,496 do not, with zero carrying both markers and zero carrying
+    -- neither. Verified before relying on it, same standard as the participant role decode.
+    --
+    -- Still NULL for non-attempts (rebounds, fouls, subs...) -- there is nothing to make or miss.
     case when EVENTMSGTYPE = 1 then true
-         when EVENTMSGTYPE = 2 then false end as shot_made_flag,
+         when EVENTMSGTYPE = 2 then false
+         when EVENTMSGTYPE = 3 then not starts_with(actor_desc, 'MISS') end as shot_made_flag,
 
     -- JOIN the populated descriptions; do NOT coalesce.
     --
@@ -78,9 +111,7 @@ select
     --
     -- Order is pinned home -> visitor -> neutral (WITH OFFSET), so the output is deterministic
     -- rather than dependent on UNNEST ordering.
-    (select string_agg(d, ' | ' order by pos)
-     from unnest([HOMEDESCRIPTION, VISITORDESCRIPTION, NEUTRALDESCRIPTION]) d with offset pos
-     where d is not null)                                             as description,
+    description,
 
     -- Primary actor (PLAYER1), conformed via PERSON1TYPE. PBP OVERLOADS the PLAYER1 slot: it holds
     -- a real player only when PERSON1TYPE IN (4,5) (home/visitor player). For team-level events it
@@ -93,6 +124,56 @@ select
     case when PERSON1TYPE in (4, 5) then nullif(PLAYER1_ID, 0) end   as event_player_id,
     case when PERSON1TYPE in (4, 5) then PLAYER1_NAME end            as event_player_name,
     case when PERSON1TYPE in (4, 5) then safe_cast(PLAYER1_TEAM_ID as int64)
-         when PERSON1TYPE in (2, 3) then PLAYER1_ID end              as event_team_id
+         when PERSON1TYPE in (2, 3) then PLAYER1_ID end              as event_team_id,
 
-from {{ ref('stg_pbp') }}
+    -- ---------------------------------------------------------------------------------------
+    -- Scoring facts. Within-source PBP attributes, so they belong on this fact table rather than
+    -- in the gold geometry mart -- schema/CHANGES.md (#4) named `points`/`shot_type` as intended
+    -- for EVENT; this builds them.
+    -- ---------------------------------------------------------------------------------------
+
+    -- Was it a three, per the OFFICIAL PBP call? Distinct from gold's `is_three`, which classifies
+    -- the RECOVERED RELEASE GEOMETRY and is NULL for the 943 attempts tracking could not locate.
+    -- The two disagree on ~18% of locatable shots (723 text-3/geom-2, 396 text-2/geom-3) because
+    -- release-point detection has a known inward bias. For anything counting threes or points, the
+    -- official call is the right source; the geometric flag is for the shot chart, where it is
+    -- consistent with the plotted position. Sanity check: 2,082 of 7,236 attempts = a 28.8% three
+    -- rate, against the real 2015-16 league rate of ~28.4%.
+    case when EVENTMSGTYPE in (1, 2) then strpos(actor_desc, '3PT') > 0 end as is_three_pbp,
+
+    -- Points scored ON THIS EVENT. 0 for a missed attempt (so AVG over attempts is points per
+    -- attempt); NULL for events that are not scoring attempts at all.
+    case
+        when EVENTMSGTYPE = 1 and strpos(actor_desc, '3PT') > 0 then 3
+        when EVENTMSGTYPE = 1                                   then 2
+        when EVENTMSGTYPE = 3 and not starts_with(actor_desc, 'MISS') then 1
+        when EVENTMSGTYPE in (2, 3)                             then 0
+    end                                                          as points,
+
+    -- Shot descriptor, e.g. "Pullup Jump Shot", "Driving Reverse Layup", "Alley Oop Dunk".
+    --
+    -- Read off the actor's text rather than mapping EVENTMSGACTIONTYPE's 52 codes by hand: the
+    -- text IS the canonical phrase for each code, so extracting it is equivalent and does not go
+    -- stale when an unseen code appears.
+    --
+    -- Anchored on the shot VOCABULARY, not on stripping the player name. Stripping the name was
+    -- tried first and is wrong: it needs the "Name 24' " lead-in, but dunks and alley-oops carry
+    -- no distance, so the name survived into the value ("Williams  Dunk"). Names also range from
+    -- "Rush" to "Marc Morris" to "Luc Mbah a Moute", so there is no reliable name pattern to strip.
+    -- Matching forward from the first vocabulary word sidesteps the name entirely.
+    --
+    -- Then drops the trailing "(12 PTS) (Smith 3 AST)" annotations and the "3PT " prefix, which
+    -- is_three_pbp already carries and which would otherwise split the vocabulary in two
+    -- ("Jump Shot" vs "3PT Jump Shot"). "Pull-Up" is normalized to "Pullup" because action code 103
+    -- hyphenates it while 79 and 81 do not, which would otherwise split a filter on pull-ups.
+    case when EVENTMSGTYPE in (1, 2) then
+        replace(
+            regexp_replace(
+                regexp_replace(
+                    regexp_extract(actor_desc, r'(?:3PT )?(?:Jump|Layup|Dunk|Hook|Driving|Running|Turnaround|Fadeaway|Step Back|Pullup|Pull-Up|Floating|Alley Oop|Tip|Cutting|Putback|Reverse|Finger Roll|Bank).*$'),
+                    r' ?\(\d+ (PTS|AST|BLK)\).*$', ''),
+                r'^3PT ', ''),
+            'Pull-Up', 'Pullup')
+    end                                                          as shot_type
+
+from src

@@ -49,6 +49,14 @@ with located as (
         e.event_player_name,
         e.event_team_id,
 
+        -- Scoring facts from the PBP record (silver `event`). NOTE the deliberate overlap with
+        -- is_three below: `is_three_pbp` is the OFFICIAL call and is never null for a field goal,
+        -- while `is_three` is derived from recovered geometry and is null whenever the shot could
+        -- not be located. Count threes and points with is_three_pbp; plot with is_three.
+        e.is_three_pbp,
+        e.points,
+        e.shot_type,
+
         -- shot release location (NULL for non-shots and for unlocatable / 622 shots)
         sl.shot_player_id,
         sl.shooter_x,                       -- shooter's feet at release (the shot-chart location)

@@ -74,6 +74,21 @@ models:
           not (87% overall, uneven by game). "How many shots did X take" should NOT filter on it;
           "where did X shoot from" necessarily does -- so the two have different denominators.
         tests: [not_null]
+      - name: is_three_pbp
+        description: >
+          Was it a three, per the OFFICIAL PBP call? Never NULL for a field goal. USE THIS to count
+          threes and to compute points -- NOT `is_three` below, which is geometric, NULL for the 943
+          unlocated attempts, and disagrees with the official call on ~18% of the rest.
+      - name: points
+        description: >
+          Points scored on this event (3/2/1, 0 for a missed attempt, NULL for non-attempts). The
+          only way to get points from this table: free throws carry no geometry and unlocated field
+          goals carry no is_three, so points cannot be reconstructed from the other columns.
+      - name: shot_type
+        description: >
+          Shot descriptor for field goals -- "Jump Shot", "Pullup Jump Shot", "Driving Reverse
+          Layup", "Alley Oop Dunk" and 45 more. Composite, so match with LIKE on a fragment
+          ("%Pullup%") rather than equality. NULL for non-field-goals.
       - name: shot_distance
         description: >
           Feet from the nearest hoop to the shooter's release position (hoops at (5.25,25) and
