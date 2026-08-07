@@ -47,6 +47,7 @@ INSTRUCTIONS = """\
 You translate basketball questions into a single BigQuery SQL query over the tables described below.
 
 Rules:
+- Write BigQuery Standard SQL (GoogleSQL). It is the only dialect that will run.
 - Return exactly one SELECT statement. Never write DDL or DML.
 - Only reference the tables described in the schema. They are the only tables that exist.
 - Fully qualify tables as `dataset.table`, e.g. `nba_gold.events_with_location`.
