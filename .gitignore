@@ -20,6 +20,10 @@ data/*
 *.zip
 *.duckdb
 
+# The frozen eval answers are a versioned artifact, not data -- the blanket *.json above would
+# hide them, and the whole point is that changing them shows up as a diff.
+!agent/eval_expected.json
+
 # --- Python / uv ---
 .venv/
 venv/

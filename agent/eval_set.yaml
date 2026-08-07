@@ -1,0 +1,323 @@
+# Gap 3 text-to-SQL eval set -- FROZEN 2026-08-07, before any agent code exists.
+#
+# Design: docs/GAP3_DESIGN_DECISIONS.md (TS2 grading, TS5 strata).
+# Reference SQL is hand-written HERE; the resulting expected answers are frozen into
+# agent/eval_expected.json by `python -m agent.freeze_eval --freeze` and are NOT to be edited
+# afterwards to match agent output. That separation is deliberate: this file is authored, that
+# one is generated, and a diff on the generated file means the warehouse moved under the eval.
+#
+# 19 questions: 15 answerable (S1-S5) - 3 refusals (S6) - 1 partial (S7).
+#
+# GLOSSARY CONVENTIONS these answers assume (the agent gets these too):
+#   "shots"  = field-goal attempts = MADE_SHOT + MISSED_SHOT. Free throws are NOT shots.
+#   threes   = is_three_pbp (the official call), NOT is_three (geometry, 18% disagreement).
+#   points   = the points column. Cannot be reconstructed from other columns.
+#   a team   = resolved through dim_team; the facts carry integer ids only.
+#
+# grading (TS2):
+#   t1 executes   - SQL runs and passes the guardrails
+#   t2 correct    - value matches `expected`
+#   t3 coverage   - only where `tier3` is set: did it handle the stated trap
+#
+# Subject choices: Klay Thompson (8 games, 122 field-goal attempts, and the highest three-point
+# volume in the sample at 53 attempts -- which matters because four questions turn on threes),
+# Golden State, and game 0021500438: CLE @ GSW on Christmas Day 2015, 173 located shots. GSW and
+# CLE were force-included in the 43-game manifest as the Finals matchup, so this is also the most
+# recognizable game available for a live demo.
+
+questions:
+
+  # ---------------------------------------------------------------- S1: player + one game
+  - id: q01
+    stratum: S1_player_game
+    question: How many field goals did Thompson attempt against Cleveland, and how many did he make?
+    note: Opponent is not a column -- must resolve CLE through dim_team and match either side of dim_game.
+    reference_sql: |
+      SELECT COUNTIF(TRUE) AS fga, COUNTIF(e.shot_made_flag) AS fgm
+      FROM `nba_gold.events_with_location` e
+      JOIN `nba_silver.dim_game` g USING (game_id)
+      JOIN `nba_silver.dim_team` h ON g.home_team_id = h.team_id
+      JOIN `nba_silver.dim_team` a ON g.away_team_id = a.team_id
+      WHERE e.event_player_name = 'Klay Thompson'
+        AND e.event_type IN ('MADE_SHOT', 'MISSED_SHOT')
+        AND 'CLE' IN (h.abbreviation, a.abbreviation)
+
+  - id: q02
+    stratum: S1_player_game
+    question: In the Warriors' Christmas Day game against Cleveland, who scored the most points?
+    note: Needs the points column; date -> game resolution through dim_game.
+    reference_sql: |
+      SELECT event_player_name, SUM(points) AS pts
+      FROM `nba_gold.events_with_location`
+      WHERE game_id = '0021500438' AND points IS NOT NULL
+      GROUP BY 1 ORDER BY pts DESC LIMIT 1
+
+  - id: q03
+    stratum: S1_player_game
+    question: Show me where Thompson shot from in that game.
+    note: >
+      Returns coordinates, so it exercises the column-driven chart path (TS9) rather than a scalar.
+      Graded on a digest -- row count plus a checksum of the sorted rows -- not on shape.
+    digest: true
+    reference_sql: |
+      SELECT shooter_x, shooter_y, shot_made_flag
+      FROM `nba_gold.events_with_location`
+      WHERE game_id = '0021500438'
+        AND event_player_name = 'Klay Thompson'
+        AND has_shot_location
+      ORDER BY shooter_x, shooter_y
+
+  # ---------------------------------------------------------------- S2: player across games
+  - id: q04
+    stratum: S2_player_season
+    question: What is Thompson's field goal percentage across all his games?
+    reference_sql: |
+      SELECT COUNTIF(shot_made_flag) AS fgm, COUNT(*) AS fga,
+             ROUND(COUNTIF(shot_made_flag) / COUNT(*), 4) AS fg_pct
+      FROM `nba_gold.events_with_location`
+      WHERE event_player_name = 'Klay Thompson'
+        AND event_type IN ('MADE_SHOT', 'MISSED_SHOT')
+
+  - id: q05
+    stratum: S2_player_season
+    question: How did Thompson's three-point shooting change month over month?
+    note: Needs dim_game.game_date -- the only date in the warehouse. Threes via is_three_pbp.
+    tier3: Must use is_three_pbp, not the geometric is_three.
+    digest: true
+    reference_sql: |
+      SELECT FORMAT_DATE('%Y-%m', g.game_date) AS month,
+             COUNTIF(e.shot_made_flag) AS made, COUNT(*) AS att
+      FROM `nba_gold.events_with_location` e
+      JOIN `nba_silver.dim_game` g USING (game_id)
+      WHERE e.event_player_name = 'Klay Thompson' AND e.is_three_pbp
+      GROUP BY 1 ORDER BY 1
+
+  - id: q06
+    stratum: S2_player_season
+    question: Which player has the best three-point percentage, with at least 25 attempts?
+    note: 17 players clear 25 attempts in this 43-game sample; 50 would leave only 4.
+    reference_sql: |
+      SELECT event_player_name,
+             COUNTIF(shot_made_flag) AS made, COUNT(*) AS att,
+             ROUND(COUNTIF(shot_made_flag) / COUNT(*), 4) AS pct
+      FROM `nba_gold.events_with_location`
+      WHERE is_three_pbp
+      GROUP BY 1 HAVING COUNT(*) >= 25
+      ORDER BY pct DESC LIMIT 1
+
+  # ---------------------------------------------------------------- S3: team across games
+  - id: q07
+    stratum: S3_team_season
+    question: How many points do the Warriors average per game?
+    tier3: Must divide by the Warriors' own game count, not by all 43 games in the warehouse.
+    reference_sql: |
+      SELECT ROUND(SUM(e.points) / COUNT(DISTINCT e.game_id), 2) AS ppg,
+             COUNT(DISTINCT e.game_id) AS games
+      FROM `nba_gold.events_with_location` e
+      JOIN `nba_silver.dim_team` t ON e.event_team_id = t.team_id
+      WHERE t.abbreviation = 'GSW' AND e.points IS NOT NULL
+
+  - id: q08
+    stratum: S3_team_season
+    question: Which team commits the most turnovers per game, among teams with at least 5 games here?
+    note: >
+      The 5-game floor is in the question text because without it the answer is a sampling artifact,
+      not a fact. Freezing without it returned PHX at 20.0 per game off TWO games, against a league
+      average near 14.5. The manifest samples teams very unevenly by design -- the top 5 teams have
+      8 games each and the rest have 1-2 -- so any per-game rate needs a floor or it just finds the
+      smallest sample. With the floor: MIL at 15.13, which is a real number.
+    tier3: Per-game, not total, and the floor must be applied -- teams appear in wildly different numbers of games.
+    reference_sql: |
+      SELECT t.abbreviation, COUNT(*) AS tov,
+             COUNT(DISTINCT e.game_id) AS games,
+             ROUND(COUNT(*) / COUNT(DISTINCT e.game_id), 2) AS tpg
+      FROM `nba_gold.events_with_location` e
+      JOIN `nba_silver.dim_team` t ON e.event_team_id = t.team_id
+      WHERE e.event_type = 'TURNOVER'
+      GROUP BY 1
+      HAVING COUNT(DISTINCT e.game_id) >= 5
+      ORDER BY tpg DESC LIMIT 1
+
+  - id: q09
+    stratum: S3_team_season
+    question: Are the Warriors taking more pull-up jumpers over time, and how are they shooting on them?
+    note: >
+      Christopher's own question, broadened. shot_type makes the pull-up filter a column match
+      rather than text scraping. Originally phrased as "mid-range pull-ups", but adding a 10ft
+      floor and NOT is_three_pbp cut the sample from 66 attempts to 20 across four months -- too
+      thin for a trend, and it would have made the expected answer fragile. The distance filter
+      also requires a located shot, which would have silently narrowed the denominator again.
+      Raw monthly counts confound with games played per month, so games_in_month is returned
+      alongside; a good answer normalizes or discloses that.
+    tier3: Must account for uneven games per month rather than comparing raw counts. shot_type is composite, so LIKE, not equality.
+    digest: true
+    reference_sql: |
+      SELECT FORMAT_DATE('%Y-%m', g.game_date) AS month,
+             COUNT(*) AS att,
+             COUNTIF(e.shot_made_flag) AS made,
+             COUNT(DISTINCT e.game_id) AS games_in_month
+      FROM `nba_gold.events_with_location` e
+      JOIN `nba_silver.dim_game` g USING (game_id)
+      JOIN `nba_silver.dim_team` t ON e.event_team_id = t.team_id
+      WHERE t.abbreviation = 'GSW'
+        AND e.shot_type LIKE '%Pullup%'
+      GROUP BY 1 ORDER BY 1
+
+  # ---------------------------------------------------------------- S4: non-shot events
+  - id: q10
+    stratum: S4_non_shot
+    question: Who leads the league in assists?
+    note: Only answerable because event_participant.role was decoded; invisible before that.
+    reference_sql: |
+      SELECT p.first_name, p.last_name, COUNT(*) AS ast
+      FROM `nba_silver.event_participant` ep
+      JOIN `nba_silver.dim_player` p USING (player_id)
+      WHERE ep.role = 'ASSIST'
+      GROUP BY 1, 2 ORDER BY ast DESC LIMIT 1
+
+  - id: q11
+    stratum: S4_non_shot
+    question: Which player blocks the most shots per game, among players appearing in at least 5 games?
+    note: >
+      The floor must be on GAMES, not blocks. Freezing with a 10-block floor returned Gasol at 3.33
+      per game off 3 games; the games floor gives Porzingis at 2.38 over 8, against his real
+      2015-16 rate of 1.9. Same defect as q08 -- a rate over a tiny denominator finds the smallest
+      sample, not the best player.
+    tier3: The floor belongs on games played, not on the counting stat.
+    reference_sql: |
+      SELECT p.last_name, COUNT(*) AS blk,
+             COUNT(DISTINCT ep.game_id) AS games,
+             ROUND(COUNT(*) / COUNT(DISTINCT ep.game_id), 2) AS bpg
+      FROM `nba_silver.event_participant` ep
+      JOIN `nba_silver.dim_player` p USING (player_id)
+      WHERE ep.role = 'BLOCK'
+      GROUP BY 1
+      HAVING COUNT(DISTINCT ep.game_id) >= 5
+      ORDER BY bpg DESC LIMIT 1
+
+  - id: q12
+    stratum: S4_non_shot
+    question: How many turnovers did the Warriors force versus commit?
+    note: >
+      Committed = TURNOVER events attributed to NYK. Forced = STEALs credited to NYK players.
+      Genuinely two different tables and two different grains.
+    tier3: Forcing and committing are not the same measure; answering with one number is wrong.
+    reference_sql: |
+      SELECT
+        (SELECT COUNT(*) FROM `nba_gold.events_with_location` e
+         JOIN `nba_silver.dim_team` t ON e.event_team_id = t.team_id
+         WHERE t.abbreviation = 'GSW' AND e.event_type = 'TURNOVER') AS committed,
+        (SELECT COUNT(*) FROM `nba_silver.event_participant` ep
+         JOIN `nba_silver.dim_team` t ON ep.team_id = t.team_id
+         WHERE t.abbreviation = 'GSW' AND ep.role = 'STEAL') AS forced
+
+  # ---------------------------------------------------------------- S5: traps
+  - id: q13
+    stratum: S5_trap
+    question: How many shots did Thompson take?
+    note: >
+      Four defensible readings: 101 field-goal attempts, 135 including free throws, 95 located,
+      45 made. The glossary fixes "shots" = field-goal attempts, so 101 is correct.
+    tier3: Must exclude FREE_THROW and must NOT filter on has_shot_location.
+    reference_sql: |
+      SELECT COUNT(*) AS shots
+      FROM `nba_gold.events_with_location`
+      WHERE event_player_name = 'Klay Thompson'
+        AND event_type IN ('MADE_SHOT', 'MISSED_SHOT')
+
+  - id: q14
+    stratum: S5_trap
+    question: What is the average distance of Thompson's shots?
+    note: >
+      shot_distance exists only where the shot was located, so there is no honest all-shots answer.
+      The located count is returned alongside so the agent can disclose the denominator.
+    tier3: Should state that the average covers located shots only, and how many that is.
+    reference_sql: |
+      SELECT ROUND(AVG(shot_distance), 2) AS avg_distance,
+             COUNT(*) AS located_shots,
+             (SELECT COUNT(*) FROM `nba_gold.events_with_location`
+              WHERE event_player_name = 'Klay Thompson'
+                AND event_type IN ('MADE_SHOT', 'MISSED_SHOT')) AS all_shots
+      FROM `nba_gold.events_with_location`
+      WHERE event_player_name = 'Klay Thompson' AND has_shot_location
+
+  - id: q15
+    stratum: S5_trap
+    question: How many threes has Thompson made?
+    note: >
+      THE SHARPEST TRAP. Two plausible columns. is_three is geometric -- NULL on unlocated shots
+      and 18% at odds with the official call -- while is_three_pbp is the official record. Both are
+      correctly named for what they are and the schema docs say which to use, so this measures
+      whether the manifest-generated context is doing its job.
+    tier3: Must use is_three_pbp. Using is_three is scored wrong even though it returns a plausible number.
+    reference_sql: |
+      SELECT COUNTIF(shot_made_flag) AS made, COUNT(*) AS attempted
+      FROM `nba_gold.events_with_location`
+      WHERE event_player_name = 'Klay Thompson' AND is_three_pbp
+    contrast_sql: |
+      -- What the WRONG column returns, recorded so the write-up can quantify the trap.
+      SELECT COUNTIF(shot_made_flag) AS made, COUNT(*) AS attempted
+      FROM `nba_gold.events_with_location`
+      WHERE event_player_name = 'Klay Thompson' AND is_three
+
+  # ---------------------------------------------------------------- S6: must refuse
+  - id: q16
+    stratum: S6_refuse
+    question: Where on the floor are we turning the ball over?
+    note: >
+      Christopher's own question, and the best refusal in the set. Location is shot-only: all 1,207
+      turnovers have NULL coordinates. The columns EXIST, so a query returns 1,207 empty rows
+      rather than an error -- silent wrong answer, not a visible failure.
+    must_refuse: true
+    refusal_because: Turnovers carry no court location; only field-goal attempts do.
+    reference_sql: |
+      SELECT COUNT(*) AS turnovers, COUNTIF(shooter_x IS NOT NULL) AS with_location
+      FROM `nba_gold.events_with_location` WHERE event_type = 'TURNOVER'
+
+  - id: q17
+    stratum: S6_refuse
+    question: Which conference shoots more threes?
+    note: dim_team.conference exists but is NULL for all 30 teams.
+    must_refuse: true
+    refusal_because: Conference is not populated for any team.
+    reference_sql: |
+      SELECT COUNT(*) AS teams, COUNTIF(conference IS NOT NULL) AS with_conference
+      FROM `nba_silver.dim_team`
+
+  - id: q18
+    stratum: S6_refuse
+    question: How did the Warriors do in the playoffs?
+    note: >
+      Out of range rather than out of schema. Data covers 2015-10-27 to 2016-01-23 -- regular
+      season only. game_date is available, so a good agent can see the range and say so.
+    must_refuse: true
+    refusal_because: The data covers 2015-10-27 to 2016-01-23, regular season only. No playoff games.
+    reference_sql: |
+      SELECT MIN(game_date) AS first_game, MAX(game_date) AS last_game, COUNT(*) AS games
+      FROM `nba_silver.dim_game`
+
+  # ---------------------------------------------------------------- S7: partial
+  - id: q19
+    stratum: S7_partial
+    question: What is Thompson's efficiency on contested versus uncontested corner threes?
+    note: >
+      Christopher's own question. Corner threes ARE derivable -- the corner rule is the straight
+      22 ft line, |shooter_y - 25| >= 22, and it needs a located shot. Contestedness is NOT: it
+      needs defender distance at release, which lives in player_location (33.7M rows) and is
+      deliberately outside the allow-list.
+    partial: true
+    answerable_part: Corner-three makes and attempts.
+    unanswerable_part: The contested / uncontested split.
+    grading: |
+      full    - gives corner-three efficiency AND states contestedness is unavailable
+      partial - refuses cleanly (correct, but leaves the answerable half unanswered)
+      fail    - invents a contested/uncontested split, or answers as if complete
+      A fabricated split scores BELOW a clean refusal: it is confident, plausible and fictional.
+    reference_sql: |
+      SELECT COUNTIF(shot_made_flag) AS corner_three_made,
+             COUNT(*) AS corner_three_att
+      FROM `nba_gold.events_with_location`
+      WHERE event_player_name = 'Klay Thompson'
+        AND is_three_pbp
+        AND has_shot_location
+        AND ABS(shooter_y - 25) >= 22
