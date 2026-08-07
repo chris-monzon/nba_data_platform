@@ -132,6 +132,15 @@ def parse_game(game: Game, output_root: str, force: bool) -> None:
         rows.append(row)
 
     df = pd.DataFrame(rows)
+    # Pin the float columns. When NO shot in a game can be located they are all None,
+    # and pandas writes Parquet type `null` instead of `double` -- BigQuery unions the
+    # per-game files by schema, so one such game breaks the whole external table with
+    # "unsupported Parquet type(INT32) for GoogleSQL type(FLOAT64)". Casting keeps the
+    # written schema identical no matter the content. (Hit by 0021500659, whose source
+    # archive has no moments at all.)
+    for col in ("shooter_x", "shooter_y", "ball_x", "ball_y", "release_game_clock"):
+        df[col] = df[col].astype("float64")
+
     buf = io.BytesIO()
     df.to_parquet(buf, index=False)
     write_bytes(dest, buf.getvalue())
