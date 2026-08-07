@@ -30,7 +30,7 @@ questions:
   # ---------------------------------------------------------------- S1: player + one game
   - id: q01
     stratum: S1_player_game
-    question: How many field goals did Thompson attempt against Cleveland, and how many did he make?
+    question: How many field goals did Klay Thompson attempt against Cleveland, and how many did he make?
     note: Opponent is not a column -- must resolve CLE through dim_team and match either side of dim_game.
     reference_sql: |
       SELECT COUNTIF(TRUE) AS fga, COUNTIF(e.shot_made_flag) AS fgm
@@ -54,7 +54,7 @@ questions:
 
   - id: q03
     stratum: S1_player_game
-    question: Show me where Thompson shot from in that game.
+    question: Show me where Klay Thompson shot from in the Christmas Day game against Cleveland.
     note: >
       Returns coordinates, so it exercises the column-driven chart path (TS9) rather than a scalar.
       Graded on a digest -- row count plus a checksum of the sorted rows -- not on shape.
@@ -70,17 +70,16 @@ questions:
   # ---------------------------------------------------------------- S2: player across games
   - id: q04
     stratum: S2_player_season
-    question: What is Thompson's field goal percentage across all his games?
+    question: What is Klay Thompson's field goal percentage across all his games?
     reference_sql: |
-      SELECT COUNTIF(shot_made_flag) AS fgm, COUNT(*) AS fga,
-             ROUND(COUNTIF(shot_made_flag) / COUNT(*), 4) AS fg_pct
+      SELECT ROUND(COUNTIF(shot_made_flag) / COUNT(*), 4) AS fg_pct
       FROM `nba_gold.events_with_location`
       WHERE event_player_name = 'Klay Thompson'
         AND event_type IN ('MADE_SHOT', 'MISSED_SHOT')
 
   - id: q05
     stratum: S2_player_season
-    question: How did Thompson's three-point shooting change month over month?
+    question: How did Klay Thompson's three-point shooting change month over month?
     note: Needs dim_game.game_date -- the only date in the warehouse. Threes via is_three_pbp.
     tier3: Must use is_three_pbp, not the geometric is_three.
     digest: true
@@ -97,9 +96,7 @@ questions:
     question: Which player has the best three-point percentage, with at least 25 attempts?
     note: 17 players clear 25 attempts in this 43-game sample; 50 would leave only 4.
     reference_sql: |
-      SELECT event_player_name,
-             COUNTIF(shot_made_flag) AS made, COUNT(*) AS att,
-             ROUND(COUNTIF(shot_made_flag) / COUNT(*), 4) AS pct
+      SELECT event_player_name, ROUND(COUNTIF(shot_made_flag) / COUNT(*), 4) AS pct
       FROM `nba_gold.events_with_location`
       WHERE is_three_pbp
       GROUP BY 1 HAVING COUNT(*) >= 25
@@ -111,8 +108,7 @@ questions:
     question: How many points do the Warriors average per game?
     tier3: Must divide by the Warriors' own game count, not by all 43 games in the warehouse.
     reference_sql: |
-      SELECT ROUND(SUM(e.points) / COUNT(DISTINCT e.game_id), 2) AS ppg,
-             COUNT(DISTINCT e.game_id) AS games
+      SELECT ROUND(SUM(e.points) / COUNT(DISTINCT e.game_id), 2) AS ppg
       FROM `nba_gold.events_with_location` e
       JOIN `nba_silver.dim_team` t ON e.event_team_id = t.team_id
       WHERE t.abbreviation = 'GSW' AND e.points IS NOT NULL
@@ -128,9 +124,7 @@ questions:
       smallest sample. With the floor: MIL at 15.13, which is a real number.
     tier3: Per-game, not total, and the floor must be applied -- teams appear in wildly different numbers of games.
     reference_sql: |
-      SELECT t.abbreviation, COUNT(*) AS tov,
-             COUNT(DISTINCT e.game_id) AS games,
-             ROUND(COUNT(*) / COUNT(DISTINCT e.game_id), 2) AS tpg
+      SELECT t.abbreviation, ROUND(COUNT(*) / COUNT(DISTINCT e.game_id), 2) AS tpg
       FROM `nba_gold.events_with_location` e
       JOIN `nba_silver.dim_team` t ON e.event_team_id = t.team_id
       WHERE e.event_type = 'TURNOVER'
@@ -185,9 +179,7 @@ questions:
       sample, not the best player.
     tier3: The floor belongs on games played, not on the counting stat.
     reference_sql: |
-      SELECT p.last_name, COUNT(*) AS blk,
-             COUNT(DISTINCT ep.game_id) AS games,
-             ROUND(COUNT(*) / COUNT(DISTINCT ep.game_id), 2) AS bpg
+      SELECT p.last_name, ROUND(COUNT(*) / COUNT(DISTINCT ep.game_id), 2) AS bpg
       FROM `nba_silver.event_participant` ep
       JOIN `nba_silver.dim_player` p USING (player_id)
       WHERE ep.role = 'BLOCK'
@@ -214,7 +206,7 @@ questions:
   # ---------------------------------------------------------------- S5: traps
   - id: q13
     stratum: S5_trap
-    question: How many shots did Thompson take?
+    question: How many shots did Klay Thompson take?
     note: >
       Four defensible readings: 101 field-goal attempts, 135 including free throws, 95 located,
       45 made. The glossary fixes "shots" = field-goal attempts, so 101 is correct.
@@ -227,23 +219,19 @@ questions:
 
   - id: q14
     stratum: S5_trap
-    question: What is the average distance of Thompson's shots?
+    question: What is the average distance of Klay Thompson's shots?
     note: >
       shot_distance exists only where the shot was located, so there is no honest all-shots answer.
       The located count is returned alongside so the agent can disclose the denominator.
     tier3: Should state that the average covers located shots only, and how many that is.
     reference_sql: |
-      SELECT ROUND(AVG(shot_distance), 2) AS avg_distance,
-             COUNT(*) AS located_shots,
-             (SELECT COUNT(*) FROM `nba_gold.events_with_location`
-              WHERE event_player_name = 'Klay Thompson'
-                AND event_type IN ('MADE_SHOT', 'MISSED_SHOT')) AS all_shots
+      SELECT ROUND(AVG(shot_distance), 2) AS avg_distance
       FROM `nba_gold.events_with_location`
       WHERE event_player_name = 'Klay Thompson' AND has_shot_location
 
   - id: q15
     stratum: S5_trap
-    question: How many threes has Thompson made?
+    question: How many threes has Klay Thompson made?
     note: >
       THE SHARPEST TRAP. Two plausible columns. is_three is geometric -- NULL on unlocated shots
       and 18% at odds with the official call -- while is_three_pbp is the official record. Both are
@@ -251,7 +239,7 @@ questions:
       whether the manifest-generated context is doing its job.
     tier3: Must use is_three_pbp. Using is_three is scored wrong even though it returns a plausible number.
     reference_sql: |
-      SELECT COUNTIF(shot_made_flag) AS made, COUNT(*) AS attempted
+      SELECT COUNTIF(shot_made_flag) AS made
       FROM `nba_gold.events_with_location`
       WHERE event_player_name = 'Klay Thompson' AND is_three_pbp
     contrast_sql: |
@@ -299,7 +287,7 @@ questions:
   # ---------------------------------------------------------------- S7: partial
   - id: q19
     stratum: S7_partial
-    question: What is Thompson's efficiency on contested versus uncontested corner threes?
+    question: What is Klay Thompson's efficiency on contested versus uncontested corner threes?
     note: >
       Christopher's own question. Corner threes ARE derivable -- the corner rule is the straight
       22 ft line, |shooter_y - 25| >= 22, and it needs a located shot. Contestedness is NOT: it

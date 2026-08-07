@@ -95,16 +95,26 @@ class Agent:
         TRANSCRIPT.mkdir(exist_ok=True)
 
     # ------------------------------------------------------------------ prompt
-    def _prompt(self, question: str) -> str:
-        return f"{INSTRUCTIONS}\n\n{self.schema_context}\n\n---\n\nQuestion: {question}"
+    def _prompt(self, question: str, error: str | None = None) -> str:
+        prompt = f"{INSTRUCTIONS}\n\n{self.schema_context}\n\n---\n\nQuestion: {question}"
+        if error:
+            # The retry pass. Deliberately gives the error and nothing else -- no hints about the
+            # right answer -- so the second score measures whether the model can act on a database
+            # error message, not whether it can be led to the answer.
+            prompt += (
+                f"\n\nYour previous attempt failed with this error:\n{error}\n"
+                "Correct the query. If the error shows the data cannot answer the question, "
+                "set `refusal` instead."
+            )
+        return prompt
 
     def _cache_path(self, prompt: str) -> Path:
         key = hashlib.sha256(f"{self.model}\n{prompt}".encode()).hexdigest()[:20]
         return TRANSCRIPT / f"{key}.json"
 
     # ------------------------------------------------------------------ model call
-    def _generate(self, question: str) -> tuple[SqlOrRefusal, int, bool]:
-        prompt = self._prompt(question)
+    def _generate(self, question: str, error: str | None = None) -> tuple[SqlOrRefusal, int, bool]:
+        prompt = self._prompt(question, error)
         path = self._cache_path(prompt)
 
         if self.use_cache and path.exists():
@@ -150,8 +160,8 @@ class Agent:
         return parsed, tokens, False
 
     # ------------------------------------------------------------------ public
-    def ask(self, question: str, execute: bool = True) -> Answer:
-        parsed, tokens, cached = self._generate(question)
+    def ask(self, question: str, execute: bool = True, error: str | None = None) -> Answer:
+        parsed, tokens, cached = self._generate(question, error)
 
         result = None
         if parsed.sql and execute:
