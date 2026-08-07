@@ -177,6 +177,19 @@ made. Decisions are prefixed `TS` to avoid colliding with the benchmark's Q1–Q
 Both are the same species as the jump-ball primary key found when scaling to 43 games: **an
 assumption written as a comment, true on the small sample, never tested.**
 
+> **Both fixed 2026-08-06** on branch `gap3-dbt-fixes` (`TS7`, `TS8`), before the eval set freezes.
+> `dbt build` → **PASS=40, ERROR=0, WARN=0** (8 models + 32 tests, up from 29). Verification:
+> `event` held at 19,791 rows with zero null descriptions, and the fingerprint of **every column
+> except `description`** was byte-identical before and after
+> (`BIT_XOR(FARM_FINGERPRINT(TO_JSON_STRING(struct except description)))` = `-2442200814063996906`
+> both times), so nothing but the intended column moved. Exactly **1,051** rows now carry a joined
+> description — the predicted count. Blocks visible in the text went **192 → 392** and steals
+> **345 → 659** (all of them). `role` decoded to PRIMARY 18,037 / ASSIST 1,888 / BLOCK 392 /
+> STEAL 659 / NULL 3,776, summing to 24,752 — the unchanged row count, and the three decoded counts
+> matching the verification table below exactly. Gold's schema is unchanged (same 23 columns, same
+> order), so the app needed no edit. The 3PT ground-truth check moved 0.8220 → 0.8222: two blocked
+> three-pointers whose *shooter's* description was the half being discarded are now visible to it.
+
 1. **`dbt/models/silver/event.sql:66-67` silently drops 5.3% of description content.** The comment
    reads *"Exactly one of the three descriptions is populated (0 all-null rows in our data)"* — two
    claims, only one verified. "Never all null" is true; "exactly one" is not. **1,051 of 19,791

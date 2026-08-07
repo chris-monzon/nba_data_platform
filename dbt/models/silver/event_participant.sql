@@ -31,6 +31,7 @@ with unpivoted as (
         season_start_year,
         game_id,
         EVENTNUM as event_id,
+        EVENTMSGTYPE,                       -- carried through only to decode `role` below
         participant_slot,
         player_id,
         player_name,
@@ -56,7 +57,29 @@ select
     player_id,
     player_name,
     safe_cast(player_team_id as int64) as team_id,
-    cast(null as string)               as role   -- semantic role decode deferred (additive later)
+
+    -- Semantic participant role. Previously `cast(null as string)` with "decode deferred".
+    --
+    -- Decoded here, NOT stated in the consuming application's prompt, because these are facts about
+    -- the data: the warehouse should carry them, dbt should test them, and anything reading this
+    -- table gets them for free. Each branch was verified against the RAW pbp (reading BOTH the home
+    -- and visitor description -- see the description fix in event.sql, without which blocks and
+    -- steals appear to half-match):
+    --
+    --     MADE_SHOT   slot 2 = assister   1888 / 1888
+    --     MISSED_SHOT slot 3 = blocker     392 / 392
+    --     TURNOVER    slot 2 = stealer     659 / 659
+    --
+    -- FOUL slot 2 (1,780 rows) is almost certainly the fouled player but is NOT verifiable from the
+    -- description text without parsing it, so it stays NULL. NULL here means "we have not
+    -- established this", which a consumer can refuse on -- deliberately better than a plausible
+    -- guess it cannot distinguish from a verified fact.
+    case
+        when EVENTMSGTYPE = 1 and participant_slot = 2 then 'ASSIST'
+        when EVENTMSGTYPE = 2 and participant_slot = 3 then 'BLOCK'
+        when EVENTMSGTYPE = 5 and participant_slot = 2 then 'STEAL'
+        when participant_slot = 1                      then 'PRIMARY'
+    end                                as role
 from unpivoted
 where person_type in (4, 5)   -- real players only (4=home, 5=visitor); excludes team ids (2/3),
                               -- officials (0), and empty slots (0-id) -- keeps the FK to

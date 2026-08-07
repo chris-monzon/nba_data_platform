@@ -63,8 +63,24 @@ select
     case when EVENTMSGTYPE = 1 then true
          when EVENTMSGTYPE = 2 then false end as shot_made_flag,
 
-    -- Exactly one of the three descriptions is populated (0 all-null rows in our data).
-    coalesce(HOMEDESCRIPTION, VISITORDESCRIPTION, NEUTRALDESCRIPTION) as description,
+    -- JOIN the populated descriptions; do NOT coalesce.
+    --
+    -- This previously read `coalesce(HOME, VISITOR, NEUTRAL)` under the comment "exactly one of the
+    -- three is populated". That was two claims and only one was verified: "never all null" is true,
+    -- but "exactly one" is FALSE -- 1,051 of 19,791 events (5.3%) populate BOTH the home and the
+    -- visitor description, and coalesce silently discarded the second on every one of them.
+    --
+    -- The bug hid itself on cross-team events specifically. An assist is credited to a TEAMMATE, so
+    -- the shot and the assist land in the same team's string and survive coalesce; a block or a
+    -- steal is credited to the OPPONENT and lands in the string that got thrown away. Measured
+    -- against raw PBP: only 192 of 392 blocks and 345 of 659 steals were visible in the coalesced
+    -- text, so anything reading this column undercounted them by ~2x.
+    --
+    -- Order is pinned home -> visitor -> neutral (WITH OFFSET), so the output is deterministic
+    -- rather than dependent on UNNEST ordering.
+    (select string_agg(d, ' | ' order by pos)
+     from unnest([HOMEDESCRIPTION, VISITORDESCRIPTION, NEUTRALDESCRIPTION]) d with offset pos
+     where d is not null)                                             as description,
 
     -- Primary actor (PLAYER1), conformed via PERSON1TYPE. PBP OVERLOADS the PLAYER1 slot: it holds
     -- a real player only when PERSON1TYPE IN (4,5) (home/visitor player). For team-level events it
