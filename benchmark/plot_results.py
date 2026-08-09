@@ -10,6 +10,16 @@ Two panels, because the benchmark has two findings and they are not the same fin
            scale BigQuery's fixed per-query overhead swamps the difference, so a
            latency-only benchmark would have reported a confident null.
 
+    python -m benchmark.plot_results                  # report: two panels, for the blog
+    python -m benchmark.plot_results --style slide    # slide: left panel only, deck-sized
+
+WHY A SEPARATE SLIDE STYLE. The report chart is 15in wide; the deck places it in a 7.62in
+box, so matplotlib's points get scaled by ~0.5 and a 10pt tick label lands on the slide at
+~5pt -- unreadable on a projector. The slide style renders at EXACTLY its placement size,
+which makes matplotlib points and slide points the same unit, and drops the second panel
+(latency) because two panels in that box means neither is legible. The latency finding
+moves to the speaker notes and the Q&A backup.
+
     python -m benchmark.plot_results [--out benchmark/benchmark_delta.png]
 """
 from __future__ import annotations
@@ -40,14 +50,100 @@ QCOLOR = {
     "Q2_player_all_games": "#F6BD16",
     "Q3_team_all_games": "#E8684A",
 }
+# Slide palette. The report colors are too light on the deck's #EAF1F9 ground: the yellow
+# sits at L 0.83 (outside the 0.43-0.77 band) and at 1.5:1 contrast. These three were
+# picked by running the palette validator until all six checks passed on ALL pairs, not
+# just adjacent ones -- stacked segments touch every other segment.
+#   lightness PASS · chroma PASS · CVD sep 14.2 deutan / 14.2 tritan PASS
+#   normal-vision 21.4 PASS · contrast >=3:1 PASS
+SLIDE_QCOLOR = {
+    "Q1_player_one_game": "#2C6FB0",     # the deck's mid-blue
+    "Q2_player_all_games": "#B07C09",    # gold, darkened until it cleared the band
+    "Q3_team_all_games": "#A8325E",
+}
+# Shorter than the report's, so the 3-up legend row fits the axes width without clipping.
+SLIDE_QLABEL = {
+    "Q1_player_one_game": "Q1  player + game",
+    "Q2_player_all_games": "Q2  player, all games",
+    "Q3_team_all_games": "Q3  team, all games",
+}
+SLIDE_SURFACE = "#EAF1F9"                # the deck's page ground, so there is no white box
+SLIDE_INK = "#0E2240"                    # the deck's navy
+SLIDE_SIZE = (7.62, 4.10)                # MUST equal the Pic box in presentation/build_deck.py
 BEFORE = "a_nopart_game"
+
+
+def _load(path: str):
+    df = pd.read_csv(path)
+    qs = list(QLABEL)
+    gb = df.pivot(index="variant", columns="query", values="gb_scanned")[qs]
+    lat = df.pivot(index="variant", columns="query", values="median_s")[qs]
+    gb["TOTAL"] = gb.sum(axis=1)
+    order = gb["TOTAL"].sort_values(ascending=False).index      # worst at top
+    return gb.loc[order], lat.loc[order], qs
+
+
+def plot_slide(results: str, out: str) -> None:
+    """Left panel only, rendered at its final on-slide size so points survive placement."""
+    gb, _, qs = _load(results)
+    base, best = gb.loc[BEFORE, "TOTAL"], gb["TOTAL"].idxmin()
+
+    fig, ax = plt.subplots(figsize=SLIDE_SIZE)
+    fig.patch.set_facecolor(SLIDE_SURFACE)
+    ax.set_facecolor(SLIDE_SURFACE)
+
+    y = range(len(gb))
+    left = pd.Series(0.0, index=gb.index)
+    for q in qs:
+        ax.barh(y, gb[q], left=left, color=SLIDE_QCOLOR[q], label=SLIDE_QLABEL[q],
+                edgecolor=SLIDE_SURFACE, linewidth=1.6, height=0.66)
+        left += gb[q]
+
+    for i, v in enumerate(gb.index):
+        tot = gb.loc[v, "TOTAL"]
+        key = v in (BEFORE, best)
+        note = f"  {tot:.2f} GB"
+        if v == BEFORE:
+            note += "   ← shipped"
+        elif v == best:
+            note += f"   ← best · {base / tot:.2f}× less"
+        elif abs(tot - base) < 1e-9:
+            note += "   same as A"
+        ax.text(tot, i, note, va="center", fontsize=10.5, color=SLIDE_INK,
+                fontweight="bold" if key else "normal")
+
+    ax.set_yticks(list(y))
+    ax.set_yticklabels([LABELS[v] for v in gb.index], fontsize=11, color=SLIDE_INK)
+    ax.set_xlabel("GB scanned across the 3-query workload  ·  cache off",
+                  fontsize=10.5, color=SLIDE_INK, labelpad=6)
+    ax.set_xlim(0, gb["TOTAL"].max() * 1.62)
+    ax.tick_params(axis="x", labelsize=9.5, colors="#55606E")
+    ax.tick_params(axis="y", length=0)
+    # Above the plot in one row: every in-axes corner is occupied -- the long "best" note
+    # runs into the top right, the two baseline notes into the bottom right.
+    ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.005), ncol=3, fontsize=10,
+              frameon=False, labelcolor=SLIDE_INK, handlelength=1.0, handleheight=1.0,
+              borderpad=0.1, columnspacing=1.6, handletextpad=0.5)
+    ax.spines[["top", "right", "left"]].set_visible(False)
+    ax.spines["bottom"].set_color("#B8C6D9")
+    ax.grid(axis="x", alpha=0.22, color="#55606E")
+    ax.set_axisbelow(True)
+
+    fig.tight_layout(pad=0.4)
+    fig.savefig(out, dpi=220, facecolor=SLIDE_SURFACE)
+    print(f"wrote {out}")
 
 
 def main() -> None:
     p = argparse.ArgumentParser(description="Plot the benchmark delta.")
     p.add_argument("--results", default="benchmark/results.csv")
-    p.add_argument("--out", default="benchmark/benchmark_delta.png")
+    p.add_argument("--out", default=None)
+    p.add_argument("--style", choices=["report", "slide"], default="report")
     args = p.parse_args()
+    if args.style == "slide":
+        plot_slide(args.results, args.out or "benchmark/benchmark_delta_slide.png")
+        return
+    args.out = args.out or "benchmark/benchmark_delta.png"
 
     df = pd.read_csv(args.results)
     qs = list(QLABEL)

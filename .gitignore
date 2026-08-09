@@ -10,6 +10,7 @@ gcp-key*.json
 
 # --- Local class materials (not part of the project) ---
 course_materials/
+presentation/
 
 # --- Data: never commit raw or derived data (see data/README.md to obtain it) ---
 data/*
